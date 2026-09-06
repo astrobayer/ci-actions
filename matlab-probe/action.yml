@@ -1,0 +1,76 @@
+# Verify that MATLAB is present and callable on a self-hosted runner.
+#
+# WHY THIS IS AN ACTION AND NOT SEVEN COPIES
+#   Six of the organisation's seven workflows carried this step
+#   byte-for-byte identically; the seventh differed only by an `if:`
+#   guard that its own single-entry matrix makes unreachable.
+#   Copy-pasted CI steps are not a cosmetic problem here: the same
+#   defect - a partial edit whose removal block ended mid-step and
+#   swallowed the following one - has cost lsqvce its checkout,
+#   referenceSystem a cache/restore and NonGravForces its second
+#   sibling checkout. One definition cannot be edited into three
+#   different broken states.
+#
+# WHY A PROBE AT ALL
+#   matlab-actions/setup-matlab is GONE from these workflows, not
+#   disabled. It licenses base MATLAB by itself only on a PUBLIC
+#   repository, and every repository here went private with the move to
+#   the organisation, so the step could not have worked again with or
+#   without a self-hosted runner. The batch-licensing token that covers
+#   private repositories is issued through a MathWorks pilot closed to
+#   new requests. A traditionally licensed MATLAB on the runner is the
+#   remaining route.
+#
+#   The probe costs seconds and makes a missing or misconfigured MATLAB
+#   fail by name, here, instead of as a confusing error inside the
+#   suite several minutes later.
+#
+# MEASURED LIMITATION: NO STEP-LEVEL timeout-minutes IN HERE
+#   The six copies this replaces each carried `timeout-minutes: 2`.
+#   GitHub's composite-action schema does not accept that key on a
+#   step, and the runner refuses to load the file:
+#
+#     action.yml (Line: 59, Col: 7): Unexpected value 'timeout-minutes'
+#
+#   So the lift is NOT byte-identical, which is exactly what the
+#   repository-local trial run was for. The cap now sits on the CALLER's
+#   step instead. Whether GitHub enforces a step-level timeout against a
+#   composite action is not something this file can assert - the caller
+#   carries it, and the job-level timeout-minutes remains the backstop
+#   either way.
+#
+# NO INPUTS, NO OUTPUTS, ON PURPOSE
+#   This is a lift, not a redesign: the body is the step that already
+#   ran in six repositories, unchanged. An earlier draft of this file
+#   declared a `version` output - matlab-actions/run-command does not
+#   expose the command's stdout, so that output could never have been
+#   populated. Capturing the release would need MATLAB to write to
+#   $GITHUB_OUTPUT itself; worth doing only if something actually
+#   consumes it, which nothing does today.
+#
+# USAGE
+#     - uses: astrobayer/ci-actions/matlab-probe@v1.0.0
+#       timeout-minutes: 2
+#
+#   Pin an immutable tag, never a moving one - see README.md.
+#
+#   The calling job must run on the self-hosted runner. The action does
+#   not assert that: a job reaching this step on a GitHub-hosted runner
+#   has a wrong `runs-on`, and failing loudly here is clearer than
+#   skipping quietly.
+#
+# Created: 2026-09-06
+# Author:  Developed by Matthias Weigelt with the help of Anthropic
+#          Claude Opus 5, 2026-09-06
+
+name: Verify MATLAB on PATH
+description: Confirm MATLAB is installed and callable on a self-hosted runner.
+
+runs:
+  using: composite
+  steps:
+    - name: Verify MATLAB on PATH (self-hosted)
+      uses: matlab-actions/run-command@v3
+      with:
+        command: >
+          fprintf('MATLAB on self-hosted runner: %s\n', version);

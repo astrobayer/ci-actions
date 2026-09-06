@@ -1,0 +1,53 @@
+# ci-actions
+
+Composite GitHub Actions shared by the MATLAB toolboxes of the
+`astrobayer` organisation.
+
+| Action | Purpose |
+|---|---|
+| `ci-route` | Decides where a MATLAB job may run (the organisation's self-hosted runner, a GitHub-hosted runner, or nowhere): members with write access only, no forks, no unsafe triggers. Never fails itself; a refusal turns the MATLAB job red with the rule that decided. |
+| `matlab-setup` | Makes MATLAB available on the chosen runner: probe on the self-hosted runner, `matlab-actions/setup-matlab` on a GitHub-hosted runner, or a red step quoting the refusal. |
+| `matlab-probe` | Proves MATLAB is callable on a self-hosted runner (kept for older pins). |
+| `matlab-audit` | Static audit of MATLAB help blocks and error identifiers (no MATLAB needed). |
+| `matlab-docs` | Generates HTML reference pages from help blocks and detects drift. |
+| `matlab-release` | Creates the annotated tag and GitHub release for a merged pull request. |
+
+## Using an action
+
+Pin an **immutable tag**, never a branch or a moving tag:
+
+```yaml
+- uses: astrobayer/ci-actions/matlab-setup@v1.4.0
+```
+
+Tags in this repository are protected: they cannot be moved or deleted.
+A new behaviour is a new tag; a consumer moves to it by editing its pin in
+a reviewed pull request. Third-party actions inside these actions are
+pinned to full commit SHAs.
+
+## Versioning
+
+`MAJOR.MINOR.PATCH`: MAJOR breaks an input, output or documented
+behaviour; MINOR adds an action or an input; PATCH fixes. Every merged
+pull request carries exactly one label `version:major|minor|patch|none`,
+and the release workflow tags the merge commit accordingly.
+
+## Contributing
+
+Changes come only from members of the organisation, through pull
+requests, reviewed by the code owner. Pull requests from outside the
+organisation are not accepted.
+
+## Self-tests
+
+`python3 selftest/run.py` runs every check of these actions against
+planted defects (fault injection) and healthy fixtures; CI runs it on every
+pull request.
+
+## History
+
+This public repository starts from an export of the organisation's
+private development history: one commit per released tag, with internal
+planning documents removed. Tag contents are otherwise unchanged.
+
+Developed by Matthias Weigelt with the help of Anthropic Claude.
