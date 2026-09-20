@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""nextversion.py - decide the next version, from a label or from a version file.
+r"""nextversion.py - decide the next version, from a label or from a version file.
 
 TWO MODES, BECAUSE THE VERSION LIVES IN TWO DIFFERENT PLACES
   --labels-json    ci-actions: the TAGS are the version authority, so the
@@ -54,6 +54,12 @@ WHY THE TAGS COME IN ON STDIN
   `git tag --list`; selftest/run.py pipes whatever case it is planting.
 
 USAGE
+  (this docstring is raw - note the r before its opening quotes - because it
+  quotes a regex. Without it, the \d below is an invalid escape sequence, which
+  Python 3.12 reports as a SyntaxWarning on every single run. Measured in
+  gracefoReading's release job on 2026-09-20, after v1.3.0 had already shipped
+  it, and not caught here because Python 3.11 only deprecates it.)
+
   git tag --list | python3 release/nextversion.py --labels-json '["version:minor"]'
   git tag --list | python3 release/nextversion.py \
       --version-file +NonGravForces/Contents.m \

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""run.py - fault injection for the audit, the generator and the release.
+"""run.py - fault injection for the audit, the generator and the release,
+and one source-hygiene check over this repository's own Python.
 
 WHY THIS FILE EXISTS
   A check nobody has seen fail is not evidence. Every rule in
@@ -32,10 +33,12 @@ import argparse
 import json
 import os
 import re
+import pathlib
 import shutil
 import subprocess
 import sys
 import tempfile
+import warnings
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -145,6 +148,40 @@ def run_release_file(contents: str, tags, pattern=None) -> object:
         return f"EXIT-{proc.returncode}"
     out = dict(line.split("=", 1) for line in proc.stdout.split("\n") if "=" in line)
     return {k: v for k, v in out.items() if k in ("bump", "version")}
+
+
+def compile_warnings(paths) -> set:
+    """Files whose compilation warns. Returns {"<name>: <reason>"}.
+
+    WHY BOTH WARNING CLASSES
+      An invalid escape sequence in a non-raw string is a SyntaxWarning from
+      Python 3.12 and only a DeprecationWarning before it. ci-actions' own
+      runner has 3.11, GitHub's ubuntu-latest has 3.12+, so filtering only
+      SyntaxWarning would check nothing here and everything there - which is
+      exactly how v1.3.0 shipped a nextversion.py that warned on every single
+      run in every consumer's release job, measured in gracefoReading on
+      2026-09-20. A check that cannot fire on the machine that runs it is not
+      a check.
+    """
+    out = set()
+    for path in sorted(paths):
+        text = pathlib.Path(path).read_text(encoding="utf-8")
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            try:
+                compile(text, str(path), "exec")
+            except SyntaxError as exc:
+                out.add(f"{os.path.basename(path)}: SyntaxError: {exc.msg}")
+                continue
+        for w in caught:
+            if issubclass(w.category, (SyntaxWarning, DeprecationWarning)):
+                out.add(f"{os.path.basename(path)}: {w.message}")
+    return out
+
+
+def sources() -> list:
+    return [p for p in pathlib.Path(ROOT).glob("*/*.py")
+            if "fixtures" not in p.parts]
 
 
 SCALE = "+demoToolbox/scaleSeries.m"
@@ -330,7 +367,22 @@ def main(argv=None) -> int:
     with tempfile.TemporaryDirectory() as tmp:
         base = os.path.join(tmp, "healthy")
         shutil.copytree(HEALTHY, base)
-        print("healthy tree (nothing planted)")
+        print("source hygiene")
+        report("source", "this repository's own Python compiles without a "
+               "warning", compile_warnings(sources()), set())
+        planted = os.path.join(tmp, "planted.py")
+        with open(planted, "w", encoding="utf-8") as fh:
+            fh.write('"""A docstring quoting a regex: \\d+ without the r."""\n')
+        report("source", "an invalid escape in a non-raw string is caught",
+               {s.split(": ", 1)[1] for s in compile_warnings([planted])},
+               {"invalid escape sequence '\\d'"})
+        raw = os.path.join(tmp, "rawok.py")
+        with open(raw, "w", encoding="utf-8") as fh:
+            fh.write('r"""A docstring quoting a regex: \\d+ with the r."""\n')
+        report("source", "a raw string quoting the same regex is not a finding",
+               compile_warnings([raw]), set())
+
+        print("\nhealthy tree (nothing planted)")
         report("audit", "stays silent", run_audit(base), set())
         report("docs", "stays in sync", run_docs(base), set())
 
