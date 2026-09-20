@@ -1,0 +1,25 @@
+{
+  "purpose": "The version: labels matlab-release reads, as data rather than as four dialogs nobody can review. README.md (Versioning), 'How the version is applied', is the authority for what they mean; the descriptions below are its wording and must not drift from it.",
+  "labels": [
+    {
+      "name": "version:patch",
+      "color": "0e8a16",
+      "description": "fixes; nothing a caller sees changed"
+    },
+    {
+      "name": "version:minor",
+      "color": "1d76db",
+      "description": "new capability, existing callers keep working"
+    },
+    {
+      "name": "version:major",
+      "color": "b60205",
+      "description": "documented behaviour or a signature breaks a caller"
+    },
+    {
+      "name": "version:none",
+      "color": "cfd3d7",
+      "description": "cuts no release"
+    }
+  ]
+}

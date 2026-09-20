@@ -110,6 +110,34 @@ def run_docs(tree: str) -> set:
             re.finditer(r"^(\S+): \[D1\]", proc.stdout, re.M)}
 
 
+def run_notes(body: str) -> str:
+    """The BODY section of the notes generated for a PR whose body is BODY.
+
+    Driven through the real entry point, with a real event payload, because
+    what this pins is what a consumer's release actually writes.
+    """
+    with tempfile.TemporaryDirectory() as tmp:
+        event = os.path.join(tmp, "event.json")
+        with open(event, "w", encoding="utf-8") as fh:
+            json.dump({"pull_request": {"title": "T", "number": 7,
+                                        "html_url": "u", "body": body}}, fh)
+        proc = subprocess.run(
+            [sys.executable, os.path.join(ROOT, "release", "notes.py"),
+             "--version", "v1.1.0", "--previous", "v1.0.0", "--bump", "minor",
+             "--event", event, "--repo-url", "R"],
+            capture_output=True, text=True)
+    if proc.returncode != 0:
+        return f"EXIT-{proc.returncode}"
+    # title, blank, the "A minor release" line, blank; then the body; then a
+    # blank and the changelog line.
+    lines = proc.stdout.split("\n")
+    start, end = 4, len(lines)
+    while end > start and (not lines[end - 1].strip()
+                           or lines[end - 1].startswith("Full changelog:")):
+        end -= 1
+    return "\n".join(lines[start:end]).strip()
+
+
 def run_release(labels, tags) -> object:
     """Return the decision as a dict, or "REFUSED" when it exits 2.
 
@@ -183,6 +211,89 @@ def sources() -> list:
     return [p for p in pathlib.Path(ROOT).glob("*/*.py")
             if "fixtures" not in p.parts]
 
+
+def label_findings(path) -> set:
+    """What is wrong with a labels file. Empty set = nothing.
+
+    The workflow that consumes this runs `gh label create --force` once per
+    entry, on the runner, with no dry run - so a colour GitHub rejects, a
+    duplicate name or an empty description is a red job and a half-applied
+    set. Every one of them is visible here, for free, before the push.
+    """
+    out = set()
+    try:
+        data = json.loads(pathlib.Path(path).read_text(encoding="utf-8"))
+        entries = data["labels"]
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        return {f"unreadable: {exc}"}
+    seen = set()
+    for e in entries:
+        name = e.get("name", "")
+        if not name:
+            out.add("an entry with no name")
+            continue
+        if name in seen:
+            out.add(f"{name}: named twice")
+        seen.add(name)
+        colour = e.get("color", "")
+        if not re.fullmatch(r"[0-9a-f]{6}", colour or ""):
+            out.add(f"{name}: {colour!r} is not six lower-case hex digits")
+        if not (e.get("description") or "").strip():
+            out.add(f"{name}: no description")
+    return out
+
+
+def workflow_findings(path) -> set:
+    """Whether a workflow that checks out can still read the repository.
+
+    DECLARING A permissions BLOCK REPLACES THE DEFAULT TOKEN SCOPES; it does
+    not add to them. So `permissions: issues: write` leaves GITHUB_TOKEN with
+    no contents access, and actions/checkout then fails with
+    `remote: Repository not found.` - the message a token without contents
+    access is shown, which reads like the repository is gone. labels.yml
+    shipped that way and died on its first run.
+
+    THE RULE IS DELIBERATELY NARROW: a file that declares NO permissions block
+    is not a finding, because the default token already carries contents:
+    read. Only a file that declares one AND checks out has to say contents.
+    """
+    try:
+        lines = pathlib.Path(path).read_text(encoding="utf-8").splitlines()
+    except OSError as exc:
+        return {f"unreadable: {exc}"}
+    blocks, granted, i = 0, False, 0
+    while i < len(lines):
+        m = re.match(r"^(\s*)permissions:\s*(.*?)\s*$", lines[i])
+        if not m:
+            i += 1
+            continue
+        blocks += 1
+        indent, inline = len(m.group(1)), m.group(2)
+        if inline and not inline.startswith("#"):
+            # A scalar (read-all, write-all, {}) or an inline mapping.
+            if inline in ("read-all", "write-all") or "contents" in inline:
+                granted = True
+            i += 1
+            continue
+        i += 1
+        while i < len(lines):
+            line = lines[i]
+            if not line.strip() or line.lstrip().startswith("#"):
+                i += 1
+                continue
+            if len(line) - len(line.lstrip()) <= indent:
+                break
+            if re.match(r"^\s*contents\s*:", line):
+                granted = True
+            i += 1
+    if not blocks:
+        return set()
+    if not re.search(r"uses:\s*actions/checkout", "\n".join(lines)):
+        return set()
+    if granted:
+        return set()
+    return {f"{pathlib.Path(path).name}: declares permissions and checks out, "
+            "but grants no contents"}
 
 SCALE = "+demoToolbox/scaleSeries.m"
 HELPER = "+demoToolbox/+internal/checkFinite.m"
@@ -381,6 +492,79 @@ def main(argv=None) -> int:
             fh.write('r"""A docstring quoting a regex: \\d+ with the r."""\n')
         report("source", "a raw string quoting the same regex is not a finding",
                compile_warnings([raw]), set())
+
+        labels = os.path.join(ROOT, ".github", "labels.json")
+        report("labels", "this repository's own labels file is usable",
+               label_findings(labels), set())
+        for name, entry, want in (
+            ("a colour GitHub would reject",
+             {"name": "a", "color": "xyz", "description": "d"},
+             {"a: 'xyz' is not six lower-case hex digits"}),
+            ("a colour with a leading #",
+             {"name": "a", "color": "#0e8a16", "description": "d"},
+             {"a: '#0e8a16' is not six lower-case hex digits"}),
+            ("a label with no description",
+             {"name": "a", "color": "0e8a16", "description": "  "},
+             {"a: no description"}),
+        ):
+            planted = os.path.join(tmp, "labels.json")
+            with open(planted, "w", encoding="utf-8") as fh:
+                json.dump({"labels": [entry]}, fh)
+            report("labels", name, label_findings(planted), want)
+        planted = os.path.join(tmp, "dup.json")
+        with open(planted, "w", encoding="utf-8") as fh:
+            json.dump({"labels": [{"name": "a", "color": "0e8a16", "description": "d"},
+                                  {"name": "a", "color": "b60205", "description": "e"}]}, fh)
+        report("labels", "the same label named twice", label_findings(planted),
+               {"a: named twice"})
+
+        flow = os.path.join(ROOT, ".github", "workflows")
+        own = set()
+        for name in sorted(os.listdir(flow)):
+            own |= workflow_findings(os.path.join(flow, name))
+        report("workflows", "every workflow in this repository can read it",
+               own, set())
+        caught = {"w.yml: declares permissions and checks out, but grants no "
+                  "contents"}
+        for name, body, want in (
+            ("a permissions block that forgets contents",
+             "permissions:\n  issues: write\n", caught),
+            ("the same block with contents: read",
+             "permissions:\n  contents: read\n  issues: write\n", set()),
+            ("no permissions block at all, so the default applies",
+             "", set()),
+            ("permissions: read-all", "permissions: read-all\n", set()),
+            ("permissions: {} beside a checkout", "permissions: {}\n", caught),
+        ):
+            planted = os.path.join(tmp, "w.yml")
+            with open(planted, "w", encoding="utf-8") as fh:
+                fh.write("name: w\non: push\n" + body
+                         + "jobs:\n  j:\n    steps:\n"
+                           "      - uses: actions/checkout@abc # v6\n")
+            report("workflows", name, workflow_findings(planted), want)
+        planted = os.path.join(tmp, "w.yml")
+        with open(planted, "w", encoding="utf-8") as fh:
+            fh.write("name: w\non: push\npermissions:\n  issues: write\n"
+                     "jobs:\n  j:\n    steps:\n      - run: gh label list\n")
+        report("workflows", "a workflow that never checks out needs nothing",
+               workflow_findings(planted), set())
+
+        for name, body, want in (
+            ("a reviewer-directed opening blockquote is dropped",
+             "> WARN: merging this creates a tag.\n\nStep 2 of 2.\n\ntext",
+             "Step 2 of 2.\n\ntext"),
+            ("a blockquote further down is kept, it quotes the evidence",
+             "It refused:\n\n> release: refused - below the newest tag\n\nso the file moves.",
+             "It refused:\n\n> release: refused - below the newest tag\n\nso the file moves."),
+            ("a body with no blockquote is untouched",
+             "## What\n\ntext", "## What\n\ntext"),
+            ("a body that is ONLY a note to the reviewer leaves no body",
+             "> nothing but a note to the reviewer", ""),
+            ("one line above the quotation keeps it, the rule is positional",
+             "Context first.\n\n> then a quotation that belongs",
+             "Context first.\n\n> then a quotation that belongs"),
+        ):
+            report("notes", name, run_notes(body), want)
 
         print("\nhealthy tree (nothing planted)")
         report("audit", "stays silent", run_audit(base), set())

@@ -28,6 +28,34 @@ import os
 import sys
 
 
+def strip_leading_blockquote(body: str) -> str:
+    """Drop a blockquote the body OPENS with, and nothing else.
+
+    A pull request body that opens with a blockquote is talking to the
+    REVIEWER - "merging this creates a tag", "read the second commit first" -
+    and by the time these notes exist that decision has been taken. Both real
+    releases this action has cut so far carry a "Merging this creates..." warning as their permanent
+    release text, addressed to a reader who no longer exists.
+
+    ONLY THE OPENING ONE, and the rule is positional on purpose. A blockquote
+    further down is quoting something - an error message, a refusal, a line of
+    a spec - and is part of what the change is about; nothing here tries to
+    tell those apart by reading them. An author who wants an opening quotation
+    kept puts one line above it.
+    """
+    lines = body.split("\n")
+    i = 0
+    while i < len(lines) and not lines[i].strip():
+        i += 1
+    if i >= len(lines) or not lines[i].lstrip().startswith(">"):
+        return body
+    while i < len(lines) and lines[i].lstrip().startswith(">"):
+        i += 1
+    while i < len(lines) and not lines[i].strip():
+        i += 1
+    return "\n".join(lines[i:])
+
+
 def build(pr: dict, version: str, previous: str, bump: str,
           repo_url: str) -> str:
     title = (pr.get("title") or version).strip()
@@ -36,7 +64,7 @@ def build(pr: dict, version: str, previous: str, bump: str,
     if number:
         out.append(f"A {bump} release, merged from #{number}: {url}".rstrip())
         out.append("")
-    body = (pr.get("body") or "").strip()
+    body = strip_leading_blockquote(pr.get("body") or "").strip()
     if body:
         out += [body, ""]
     if previous and repo_url:

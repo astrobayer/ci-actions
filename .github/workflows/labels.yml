@@ -1,0 +1,74 @@
+# Reconcile the version: labels from .github/labels.json.
+#
+# WHY A WORKFLOW AND NOT FOUR DIALOGS
+#   matlab-release refuses to guess a version, so the four labels are part of
+#   how this repository releases - and a release mechanism whose inputs live
+#   only in a settings page cannot be reviewed, cannot be diffed, and cannot
+#   be copied to another repository. As data they are all three.
+#
+#   They also arrive by accident otherwise: applying a label that does not
+#   exist creates it, grey and undescribed. version:patch and version:minor
+#   got made that way on 2026-09-20. This file is what makes them deliberate.
+#
+# WHAT IT DOES NOT DO
+#   It never deletes. A label this file does not name is left alone, because
+#   a label carries history: issues and pull requests reference it, and a
+#   workflow that tidied one away would rewrite that record silently. Removing
+#   one is a deliberate act for a person, in the settings page, once.
+#
+# THE DESCRIPTIONS ARE README.md (Versioning)'s WORDING
+#   Deliberately, so the label a reviewer reads in a pull request list and the
+#   rule the release obeys cannot drift apart. Change the policy first.
+#
+# Created: 2026-09-20
+# Author:  Developed by Matthias Weigelt with the help of Anthropic
+#          Claude Opus 5, 2026-09-20
+
+name: labels
+
+on:
+  push:
+    branches: [main]
+    paths: ['.github/labels.json', '.github/workflows/labels.yml']
+  workflow_dispatch:
+
+permissions:
+  # contents: read IS NOT REDUNDANT. Declaring a permissions block
+  # REPLACES the default token scopes rather than adding to them, so
+  # `issues: write` alone left the token with no read access to this
+  # repository and checkout failed with `remote: Repository not found.`
+  # - which is what a token without contents access is shown, not a
+  # missing repository. Run 1 of this workflow died exactly there.
+  contents: read
+  issues: write
+
+concurrency:
+  group: labels
+  cancel-in-progress: false
+
+jobs:
+  labels:
+    name: labels
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+
+      - name: Reconcile every label the file names
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          # --force updates an existing label and creates a missing one, so
+          # this is the same command for both and can be re-run at will.
+          python3 - <<'PY' > "$RUNNER_TEMP/labels.sh"
+          import json, shlex
+          for entry in json.load(open(".github/labels.json"))["labels"]:
+              print("gh label create " + " ".join(shlex.quote(a) for a in [
+                  entry["name"], "--color", entry["color"],
+                  "--description", entry["description"], "--force"]))
+          PY
+          cat "$RUNNER_TEMP/labels.sh"
+          bash "$RUNNER_TEMP/labels.sh"
+          echo "--- labels now ---"
+          gh label list --search version
