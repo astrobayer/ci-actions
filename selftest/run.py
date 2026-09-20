@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""run.py - fault injection for the shared audit and the shared generator.
+"""run.py - fault injection for the audit, the generator and the release.
 
 WHY THIS FILE EXISTS
   A check nobody has seen fail is not evidence. Every rule in
-  matlab-audit/audit.py and the drift detection in matlab-docs/generate.py is
-  planted with exactly one defect here; the rule must fire on it, and the
+  matlab-audit/audit.py, the drift detection in matlab-docs/generate.py and
+  every refusal in release/nextversion.py is planted with exactly one defect
+  here; the rule must fire on it, and the
   healthy tree must stay silent. Two "independent" gates in this organisation
   once checked different lists under similar names - naming which instrument
   establishes a claim, and proving it fires, is the only defence.
@@ -106,6 +107,24 @@ def run_docs(tree: str) -> set:
             re.finditer(r"^(\S+): \[D1\]", proc.stdout, re.M)}
 
 
+def run_release(labels, tags) -> object:
+    """Return the decision as a dict, or "REFUSED" when it exits 2.
+
+    release/nextversion.py takes the tags on stdin precisely so it can be
+    driven from here without a repository.
+    """
+    proc = subprocess.run(
+        [sys.executable, os.path.join(ROOT, "release", "nextversion.py"),
+         "--labels-json", json.dumps(labels)],
+        input="\n".join(tags), capture_output=True, text=True)
+    if proc.returncode == 2:
+        return "REFUSED"
+    if proc.returncode != 0:
+        return f"EXIT-{proc.returncode}"
+    out = dict(line.split("=", 1) for line in proc.stdout.split("\n") if "=" in line)
+    return {k: v for k, v in out.items() if k in ("bump", "version")}
+
+
 SCALE = "+demoToolbox/scaleSeries.m"
 HELPER = "+demoToolbox/+internal/checkFinite.m"
 
@@ -192,6 +211,45 @@ DOCS_INJECTIONS = [
                     "demoToolbox:scaleSeries:noSamples  -")),
 ]
 
+# --- release injections ---------------------------------------------------
+# The decision is a pure function of the labels and the existing tags, so
+# each case is stated in full rather than planted into a tree.
+
+TAGS = ["v1.0.0", "v1.1.0"]
+MESSY = ["v1.1.0", "V2.2.1", "r2-baseline", "v1.0", "build-2026.09.20"]
+
+RELEASE_INJECTIONS = [
+    ({"bump": "patch", "version": "v1.1.1"}, "patch from v1.1.0",
+     ["version:patch"], TAGS),
+    ({"bump": "minor", "version": "v1.2.0"}, "minor from v1.1.0",
+     ["version:minor"], TAGS),
+    ({"bump": "major", "version": "v2.0.0"}, "major from v1.1.0",
+     ["version:major"], TAGS),
+    ({"bump": "none", "version": ""}, "version:none cuts no release",
+     ["version:none", "documentation"], TAGS),
+    ({"bump": "minor", "version": "v1.2.0"}, "other labels are ignored",
+     ["size:small", "version:minor", "documentation"], TAGS),
+    ("REFUSED", "no version label at all", ["documentation"], TAGS),
+    ("REFUSED", "two version labels", ["version:patch", "version:major"], TAGS),
+    ("REFUSED", "a version label nobody defined", ["version:huge"], TAGS),
+    ({"bump": "patch", "version": "v2.3.5"},
+     "the base is the highest version, not the one this branch grew from",
+     ["version:patch"], ["v1.1.0", "v2.3.4"]),
+    ({"bump": "patch", "version": "v1.10.1"},
+     "v1.10.0 outranks v1.9.0: the fields are numbers, not text",
+     ["version:patch"], ["v1.9.0", "v1.10.0"]),
+    ("REFUSED", "labels that are not a JSON array", None, TAGS),
+    ({"bump": "patch", "version": "v0.0.1"}, "first patch, no tags yet",
+     ["version:patch"], []),
+    ({"bump": "minor", "version": "v0.1.0"}, "first minor, no tags yet",
+     ["version:minor"], []),
+    ({"bump": "major", "version": "v1.0.0"}, "first major, no tags yet",
+     ["version:major"], []),
+    ({"bump": "patch", "version": "v1.1.1"},
+     "a capital V, a baseline name and a two-field tag are not versions",
+     ["version:patch"], MESSY),
+]
+
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser()
@@ -199,16 +257,24 @@ def main(argv=None) -> int:
     args = ap.parse_args(argv)
     failures, checks = [], 0
 
+    def show(value) -> str:
+        """A set of rules reads best sorted; a decision reads best as it is."""
+        if isinstance(value, (set, frozenset)):
+            return str(sorted(value)) if value else "silent"
+        if isinstance(value, dict):
+            return ", ".join(f"{k}={v!r}" for k, v in sorted(value.items()))
+        return str(value)
+
     def report(ok: str, name: str, got, want) -> None:
         nonlocal checks
         checks += 1
         if got != want:
-            failures.append(f"{ok}: {name}: fired {sorted(got)}, "
-                            f"expected {sorted(want)}")
-            print(f"  FAIL  {ok}: {name}: fired {sorted(got)}, "
-                  f"expected {sorted(want)}")
+            failures.append(f"{ok}: {name}: got {show(got)}, "
+                            f"expected {show(want)}")
+            print(f"  FAIL  {ok}: {name}: got {show(got)}, "
+                  f"expected {show(want)}")
         elif args.verbose:
-            print(f"  ok    {ok}: {name}: {sorted(got) or 'silent'}")
+            print(f"  ok    {ok}: {name}: {show(got)}")
 
     with tempfile.TemporaryDirectory() as tmp:
         base = os.path.join(tmp, "healthy")
@@ -230,6 +296,19 @@ def main(argv=None) -> int:
             shutil.copytree(HEALTHY, tree)
             mutate(tree)
             report("docs", name, run_docs(tree), want)
+
+        print(f"\nrelease: {len(RELEASE_INJECTIONS)} injections")
+        for want, name, labels, tags in RELEASE_INJECTIONS:
+            if labels is None:                       # malformed input case
+                proc = subprocess.run(
+                    [sys.executable,
+                     os.path.join(ROOT, "release", "nextversion.py"),
+                     "--labels-json", "version:patch"],
+                    input="", capture_output=True, text=True)
+                got = "REFUSED" if proc.returncode == 2 else f"EXIT-{proc.returncode}"
+            else:
+                got = run_release(labels, tags)
+            report("release", name, got, want)
 
     print(f"\nselftest: {checks} check(s), "
           + ("all behaved" if not failures else f"{len(failures)} failed"))

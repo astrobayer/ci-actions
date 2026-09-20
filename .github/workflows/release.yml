@@ -1,0 +1,126 @@
+# Tag and release on merge, from the pull request's `version:` label.
+#
+# WHAT IT DOES
+#   A merged pull request carries exactly one label - version:patch,
+#   version:minor, version:major or version:none. On merge this workflow
+#   computes the next version from the existing tags, creates an ANNOTATED
+#   tag on the merge commit, and publishes a release for it. Nobody runs a
+#   git command.
+#
+# WHAT IT REFUSES TO DO
+#   Guess. No label, two labels, or a computed tag that already exists all
+#   fail the job. "Default to patch" is the tempting fourth case and is the
+#   one that must not exist: a version field that advances because nobody
+#   said otherwise is the revision counter README.md (Versioning) abolished, and a
+#   tag is immutable, so a wrong one cannot be taken back. The decision and
+#   every refusal live in release/nextversion.py, which selftest/run.py
+#   fault-injects.
+#
+# WHY THE TAG IS CREATED BEFORE THE RELEASE, AND NEVER THE OTHER WAY
+#   Creating a release for a tag that does not exist makes GitHub create the
+#   tag - LIGHTWEIGHT. That is exactly how v1.1.0 became a lightweight tag on
+#   2026-09-20 where README.md (Versioning) requires an annotated one. So: git tag -a,
+#   push, read it back, and only then `gh release create --verify-tag`, which
+#   fails rather than inventing a tag of its own.
+#
+# WHY THE PULL REQUEST'S TEXT NEVER REACHES A SHELL
+#   A title and body are text somebody else wrote. They travel as environment
+#   variables and are read by python from os.environ; nothing is interpolated
+#   into a command line, where a backtick or a $( would be executed.
+#
+# CONCURRENCY
+#   One release at a time. Two merges seconds apart would otherwise both read
+#   the same newest tag and compute the same next version, and the second push
+#   would fail - or worse, succeed against a stale base.
+#
+# Created: 2026-09-20
+# Author:  Developed by Matthias Weigelt with the help of Anthropic
+#          Claude Opus 5, 2026-09-20
+
+name: release
+
+on:
+  pull_request:
+    types: [closed]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: release
+    if: github.event.pull_request.merged == true
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      # fetch-depth 0, because the decision needs every existing tag.
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+          ref: ${{ github.event.pull_request.merge_commit_sha }}
+
+      - name: Decide the version from the pull request's label
+        id: decide
+        env:
+          LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
+        run: |
+          git tag --list \
+            | python3 release/nextversion.py --labels-json "$LABELS" \
+            | tee -a "$GITHUB_OUTPUT"
+
+      - name: Nothing to release
+        if: steps.decide.outputs.bump == 'none'
+        run: echo "version:none - this pull request cuts no release."
+
+      - name: Annotated tag, then the release for it
+        if: steps.decide.outputs.bump != 'none'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ steps.decide.outputs.version }}
+          PREVIOUS: ${{ steps.decide.outputs.previous }}
+          BUMP: ${{ steps.decide.outputs.bump }}
+          MERGE_SHA: ${{ github.event.pull_request.merge_commit_sha }}
+          MERGED_BY: ${{ github.event.pull_request.merged_by.login }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_URL: ${{ github.event.pull_request.html_url }}
+          REPO_URL: ${{ github.server_url }}/${{ github.repository }}
+        run: |
+          python3 - > "$RUNNER_TEMP/notes.md" <<'PY'
+          import os
+          env = os.environ
+          version, previous = env["VERSION"], env["PREVIOUS"]
+          out = [env["PR_TITLE"].strip(), "",
+                 f"A {env['BUMP']} release, merged from "
+                 f"#{env['PR_NUMBER']}: {env['PR_URL']}", ""]
+          body = env.get("PR_BODY", "").strip()
+          if body:
+              out += [body, ""]
+          if previous:
+              out.append(f"Full changelog: {env['REPO_URL']}/compare/"
+                         f"{previous}...{version}")
+          print("\n".join(out).rstrip() + "\n")
+          PY
+
+          # The tagger is whoever merged; a tag object without one says less
+          # than it should. merged_by is empty only for an automated merge.
+          git config user.name "${MERGED_BY:-github-actions[bot]}"
+          git config user.email "${MERGED_BY:-github-actions}@users.noreply.github.com"
+
+          git tag -a "$VERSION" -F "$RUNNER_TEMP/notes.md" "$MERGE_SHA"
+          git push origin "refs/tags/$VERSION"
+
+          # A command's output is not evidence its side effect happened.
+          git ls-remote --tags origin "refs/tags/$VERSION"
+
+          # --verify-tag: fail if the tag is missing rather than create a
+          # lightweight one. This flag is the whole point of the ordering.
+          gh release create "$VERSION" --verify-tag \
+            --title "$VERSION" --notes-file "$RUNNER_TEMP/notes.md"
+
+          echo "released $VERSION on $MERGE_SHA"
