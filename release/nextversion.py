@@ -1,5 +1,19 @@
 #!/usr/bin/env python3
-"""nextversion.py - decide the next version from a merged pull request's labels.
+"""nextversion.py - decide the next version, from a label or from a version file.
+
+TWO MODES, BECAUSE THE VERSION LIVES IN TWO DIFFERENT PLACES
+  --labels-json    ci-actions: the TAGS are the version authority, so the
+                   label says which of the three this release is and the
+                   next number is computed from the newest tag.
+  --version-file   every toolbox: `Contents.m` is the version authority, and
+                   every help footer, CITATION.cff and CHANGELOG heading is
+                   checked against it by the shared audit. So nothing here
+                   decides a number - the file already states it, and this
+                   only asks whether a tag for it exists yet.
+
+  A label in file mode would be a SECOND authority for one fact, which is
+  the thing VERSIONING.md and R1 forbid: two places that can disagree. So
+  the modes are mutually exclusive, and file mode takes no label at all.
 
 WHAT IT DECIDES, AND WHAT IT REFUSES TO DECIDE
   A merged pull request carries exactly one `version:` label - patch, minor,
@@ -41,6 +55,9 @@ WHY THE TAGS COME IN ON STDIN
 
 USAGE
   git tag --list | python3 release/nextversion.py --labels-json '["version:minor"]'
+  git tag --list | python3 release/nextversion.py \
+      --version-file +NonGravForces/Contents.m \
+      --version-pattern '^% Version (\d+\.\d+\.\d+)'
 
   Prints `bump=`, `version=` and `previous=` lines, which the workflow appends
   to $GITHUB_OUTPUT. Exit 0 = decided (including bump=none), 2 = refused.
@@ -105,6 +122,46 @@ def bumped(current: tuple, bump: str) -> tuple:
     return (major, minor, patch + 1)
 
 
+def from_file(path: str, pattern: str, tags: list) -> dict:
+    """Decide from the version a file already states.
+
+    Nothing is computed. The file is the authority; this only asks whether
+    that version has a tag yet, which is the honest question when the bump
+    happened inside the pull request.
+    """
+    try:
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            text = fh.read()
+    except OSError as exc:
+        raise Refused(f"version authority {path} unreadable: {exc}")
+    m = re.search(pattern, text, re.M)
+    if not m:
+        raise Refused(f"{path} does not match {pattern!r}; nothing else may "
+                      "stand in for the version authority")
+    stated = m.group(1).strip()
+    sm = SEMVER.match(stated if stated.startswith("v") else "v" + stated)
+    if not sm:
+        raise Refused(f"{path} states {stated!r}, which is not MAJOR.MINOR.PATCH")
+    version = "v%d.%d.%d" % tuple(int(g) for g in sm.groups())
+    current = newest(tags)
+    previous = "v%d.%d.%d" % current if any(current) else ""
+    if version in {t.strip() for t in tags}:
+        # The ordinary case: most merges do not touch the version. This is
+        # checked BEFORE the backwards guard below, and the order matters:
+        # referenceSystem's Contents.m reads 2.1.244 while its newest tag is
+        # V2.2.1, a recorded anomaly that is not going to be repaired because
+        # tags are never moved. Refusing there would make its CI red on every
+        # merge forever, for a state nobody intends to change.
+        return {"bump": "none", "version": "", "previous": previous}
+    if tuple(int(g) for g in sm.groups()) < current:
+        raise Refused(
+            f"{path} states {version}, which is BELOW the newest tag "
+            f"{previous}. Tags are never moved, so a version cannot go "
+            "backwards; either the file was reverted by mistake or the tag "
+            "does not belong to this history.")
+    return {"bump": "file", "version": version, "previous": previous}
+
+
 def decide(labels: list, tags: list) -> dict:
     bump = chosen_bump(labels)
     current = newest(tags)
@@ -119,9 +176,27 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--labels-json", required=True,
-                    help="the pull request's labels, as a JSON array of names")
+    mode = ap.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--labels-json",
+                      help="the pull request's labels, as a JSON array of "
+                           "names (tags are the version authority)")
+    mode.add_argument("--version-file",
+                      help="the file that states the version (the file is the "
+                           "authority; no label is read)")
+    ap.add_argument("--version-pattern", default=r"^% Version (\d+\.\d+\.\d+)",
+                    help="regex whose first group is the version "
+                         "(default: %(default)s)")
     args = ap.parse_args(argv)
+    tags_in = [line for line in sys.stdin.read().split("\n") if line.strip()]
+    if args.version_file:
+        try:
+            out = from_file(args.version_file, args.version_pattern, tags_in)
+        except Refused as exc:
+            print(f"release: refused - {exc}", file=sys.stderr)
+            return 2
+        for key in ("bump", "version", "previous"):
+            print(f"{key}={out[key]}")
+        return 0
     try:
         labels = json.loads(args.labels_json)
         if not isinstance(labels, list):
@@ -131,9 +206,8 @@ def main(argv=None) -> int:
         print(f"release: --labels-json is not a JSON array of names: {exc}",
               file=sys.stderr)
         return 2
-    tags = [line for line in sys.stdin.read().split("\n") if line.strip()]
     try:
-        out = decide(labels, tags)
+        out = decide(labels, tags_in)
     except Refused as exc:
         print(f"release: refused - {exc}", file=sys.stderr)
         return 2

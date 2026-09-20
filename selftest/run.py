@@ -125,6 +125,28 @@ def run_release(labels, tags) -> object:
     return {k: v for k, v in out.items() if k in ("bump", "version")}
 
 
+def run_release_file(contents: str, tags, pattern=None) -> object:
+    """Drive the file mode over a version file written for this case."""
+    with tempfile.TemporaryDirectory() as box:
+        path = os.path.join(box, "Contents.m")
+        if contents is not None:
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write(contents)
+        cmd = [sys.executable,
+               os.path.join(ROOT, "release", "nextversion.py"),
+               "--version-file", path]
+        if pattern:
+            cmd += ["--version-pattern", pattern]
+        proc = subprocess.run(cmd, input="\n".join(tags),
+                              capture_output=True, text=True)
+    if proc.returncode == 2:
+        return "REFUSED"
+    if proc.returncode != 0:
+        return f"EXIT-{proc.returncode}"
+    out = dict(line.split("=", 1) for line in proc.stdout.split("\n") if "=" in line)
+    return {k: v for k, v in out.items() if k in ("bump", "version")}
+
+
 SCALE = "+demoToolbox/scaleSeries.m"
 HELPER = "+demoToolbox/+internal/checkFinite.m"
 
@@ -250,6 +272,35 @@ RELEASE_INJECTIONS = [
      ["version:patch"], MESSY),
 ]
 
+# --- release injections, file mode -----------------------------------------
+# The toolboxes bump inside the pull request, so the file is the authority and
+# nothing here computes a number: it only asks whether a tag for it exists.
+
+GOOD = "% myToolbox - a fixture\n% Version 0.2.0  2026-09-20\n"
+
+RELEASE_FILE_INJECTIONS = [
+    ({"bump": "file", "version": "v0.2.0"},
+     "the file states a version nothing has tagged yet",
+     GOOD, ["v0.1.0"], None),
+    ({"bump": "none", "version": ""},
+     "the version is already tagged: most merges release nothing",
+     GOOD, ["v0.1.0", "v0.2.0"], None),
+    ("REFUSED", "an UNTAGGED version below the newest tag: a bump backwards",
+     "% Version 0.2.5\n", ["v0.2.0", "v0.3.0"], None),
+    ({"bump": "none", "version": ""},
+     "a version file that lags its newest tag, as referenceSystem's does, "
+     "is not an error on every merge",
+     GOOD, ["v0.2.0", "v0.3.0"], None),
+    ("REFUSED", "no version file at all", None, ["v0.1.0"], None),
+    ("REFUSED", "the file does not match the pattern",
+     "% myToolbox\n% no version line here\n", ["v0.1.0"], None),
+    ("REFUSED", "the file states something that is not MAJOR.MINOR.PATCH",
+     "% Version 0.2\n", ["v0.1.0"], None),
+    ({"bump": "file", "version": "v3.1.4"},
+     "a repository whose version lives under another pattern",
+     'VERSION = "3.1.4";\n', ["v3.1.3"], r'^VERSION = "(\d+\.\d+\.\d+)"'),
+]
+
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser()
@@ -309,6 +360,11 @@ def main(argv=None) -> int:
             else:
                 got = run_release(labels, tags)
             report("release", name, got, want)
+
+        print(f"\nrelease, file mode: {len(RELEASE_FILE_INJECTIONS)} injections")
+        for want, name, contents, tags, pattern in RELEASE_FILE_INJECTIONS:
+            report("release", name, run_release_file(contents, tags, pattern),
+                   want)
 
     print(f"\nselftest: {checks} check(s), "
           + ("all behaved" if not failures else f"{len(failures)} failed"))

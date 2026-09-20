@@ -1,0 +1,170 @@
+# Tag and release on merge - the shared half of the release automation.
+#
+# WHY AN ACTION AND NOT SEVEN COPIES OF A WORKFLOW
+#   The same argument as matlab-probe, matlab-audit and matlab-docs: a step
+#   copied into seven repositories is a step that can be edited into seven
+#   different broken states. The trigger has to stay in each repository -
+#   `on: pull_request: types: [closed]` cannot live in an action - but
+#   everything after it is here, so a consumer's workflow is about fifteen
+#   lines and holds no logic at all.
+#
+# TWO MODES, BECAUSE THE VERSION LIVES IN TWO DIFFERENT PLACES
+#   mode: label   ci-actions. The TAGS are the version authority, so the
+#                 pull request's `version:` label says which of the three
+#                 this release is and the next number is computed.
+#   mode: file    every toolbox. `Contents.m` is the version authority and
+#                 every help footer is checked against it by matlab-audit, so
+#                 the bump has already happened INSIDE the pull request. This
+#                 reads the number the file states and asks only whether a tag
+#                 for it exists yet. A label here would be a second authority
+#                 for one fact, which is what R1 and VERSIONING.md forbid.
+#
+# IT FETCHES THE TAGS ITSELF, ON PURPOSE
+#   Both modes are decided against the tags that exist, and a checkout without
+#   them is silently wrong rather than loudly wrong: with no tags, label mode
+#   computes v0.0.1 and file mode re-releases a version that is already tagged.
+#   Measured while building this, with a shallow clone. So the action fetches
+#   them rather than trusting the caller's `fetch-depth`.
+#
+# THE TAG IS ANNOTATED, AND CREATED BEFORE THE RELEASE
+#   Creating a release for a tag that does not exist makes GitHub create the
+#   tag - lightweight. That is how ci-actions v1.1.0 became a lightweight tag
+#   on 2026-09-20 where VERSIONING.md requires an annotated one. So: git tag
+#   -a, push, read it back, then `gh release create --verify-tag`, which fails
+#   rather than inventing a tag of its own.
+#
+# USAGE, in a toolbox
+#     on:
+#       pull_request:
+#         types: [closed]
+#     permissions:
+#       contents: write
+#     concurrency:
+#       group: release
+#     jobs:
+#       release:
+#         if: github.event.pull_request.merged == true
+#         runs-on: ubuntu-latest
+#         steps:
+#           - uses: actions/checkout@<sha>   # with: { fetch-depth: 0 }
+#           - uses: astrobayer/ci-actions/matlab-release@v1.3.0
+#             with:
+#               mode: file
+#               version-file: +myToolbox/Contents.m
+#
+#   Pin an immutable tag, never a moving one - see README.md.
+#
+# Created: 2026-09-20
+# Author:  Developed by Matthias Weigelt with the help of Anthropic
+#          Claude Opus 5, 2026-09-20
+
+name: Tag and release on merge
+description: >
+  Decide the version from the pull request's label or from the toolbox's
+  version file, create an annotated tag on the merge commit and publish a
+  release for it.
+
+inputs:
+  mode:
+    description: label (tags are the authority) or file (the version file is).
+    required: false
+    default: label
+  version-file:
+    description: The file stating the version. Required when mode is file.
+    required: false
+    default: ""
+  version-pattern:
+    description: Regex whose first group is the version.
+    required: false
+    default: '^% Version (\d+\.\d+\.\d+)'
+  github-token:
+    description: Token for pushing the tag and creating the release.
+    required: false
+    default: ${{ github.token }}
+  python:
+    description: Python interpreter.
+    required: false
+    default: python3
+
+outputs:
+  version:
+    description: The tag created, or empty when nothing was released.
+    value: ${{ steps.decide.outputs.version }}
+  bump:
+    description: label bump, "file", or "none" when nothing was released.
+    value: ${{ steps.decide.outputs.bump }}
+
+runs:
+  using: composite
+  steps:
+    - name: Tags this decision is made against
+      shell: bash
+      run: git fetch --tags --force origin
+
+    - name: Decide the version
+      id: decide
+      shell: bash
+      env:
+        RELEASE_MODE: ${{ inputs.mode }}
+        VERSION_FILE: ${{ inputs.version-file }}
+        VERSION_PATTERN: ${{ inputs.version-pattern }}
+        RELEASE_PYTHON: ${{ inputs.python }}
+      run: |
+        NEXT="$GITHUB_ACTION_PATH/../release/nextversion.py"
+        case "$RELEASE_MODE" in
+          label)
+            LABELS="$("$RELEASE_PYTHON" -c 'import json, os; print(json.dumps([l["name"] for l in json.load(open(os.environ["GITHUB_EVENT_PATH"]))["pull_request"]["labels"]]))')"
+            git tag --list | "$RELEASE_PYTHON" "$NEXT" \
+              --labels-json "$LABELS" | tee -a "$GITHUB_OUTPUT" ;;
+          file)
+            if [ -z "$VERSION_FILE" ]; then
+              echo "matlab-release: mode 'file' needs version-file" >&2
+              exit 2
+            fi
+            git tag --list | "$RELEASE_PYTHON" "$NEXT" \
+              --version-file "$VERSION_FILE" \
+              --version-pattern "$VERSION_PATTERN" | tee -a "$GITHUB_OUTPUT" ;;
+          *)
+            echo "matlab-release: mode must be label or file, not '$RELEASE_MODE'" >&2
+            exit 2 ;;
+        esac
+
+    - name: Nothing to release
+      if: steps.decide.outputs.bump == 'none'
+      shell: bash
+      run: echo "No release from this merge."
+
+    - name: Annotated tag, then the release for it
+      if: steps.decide.outputs.bump != 'none'
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.github-token }}
+        VERSION: ${{ steps.decide.outputs.version }}
+        PREVIOUS: ${{ steps.decide.outputs.previous }}
+        BUMP: ${{ steps.decide.outputs.bump }}
+        MERGE_SHA: ${{ github.event.pull_request.merge_commit_sha }}
+        MERGED_BY: ${{ github.event.pull_request.merged_by.login }}
+        REPO_URL: ${{ github.server_url }}/${{ github.repository }}
+        RELEASE_PYTHON: ${{ inputs.python }}
+      run: |
+        "$RELEASE_PYTHON" "$GITHUB_ACTION_PATH/../release/notes.py" \
+          --version "$VERSION" --previous "$PREVIOUS" --bump "$BUMP" \
+          --repo-url "$REPO_URL" > "$RUNNER_TEMP/notes.md"
+
+        # The tagger is whoever merged; a tag object without one says less
+        # than it should. merged_by is empty only for an automated merge.
+        git config user.name "${MERGED_BY:-github-actions[bot]}"
+        git config user.email "${MERGED_BY:-github-actions}@users.noreply.github.com"
+
+        git tag -a "$VERSION" -F "$RUNNER_TEMP/notes.md" "$MERGE_SHA"
+        git push origin "refs/tags/$VERSION"
+
+        # A command's output is not evidence its side effect happened.
+        git ls-remote --tags origin "refs/tags/$VERSION"
+
+        # --verify-tag: fail if the tag is missing rather than create a
+        # lightweight one. This flag is the whole point of the ordering.
+        gh release create "$VERSION" --verify-tag \
+          --title "$VERSION" --notes-file "$RUNNER_TEMP/notes.md"
+
+        echo "released $VERSION on $MERGE_SHA"
