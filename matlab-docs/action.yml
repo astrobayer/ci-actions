@@ -1,0 +1,85 @@
+# The shared documentation generator of the astrobayer MATLAB toolboxes (C-03).
+#
+# WHY A COMPOSITE ACTION
+#   Same reason as matlab-audit: a called workflow renames every check, and
+#   six of seven repositories have rulesets naming their contexts exactly. A
+#   composite action changes no job name and no context.
+#
+# WHAT IT REPLACES
+#   gracefoReading's docsrc/generate_docs.py, NonGravForces' tools/buildDocs.py
+#   and referenceSystem.buildDocumentation - three generators over four help
+#   styles - plus sigtools' hand-written HTML, which is a second authority by
+#   construction and is replaced at X-02.
+#
+# DEFAULT IS --check, ON PURPOSE
+#   The job that regenerates and the job that verifies are the same job. A
+#   generator run in "write" mode inside CI would commit over the drift it is
+#   supposed to report, so the action checks by default and a person writes.
+#
+# THE SEARCH DATABASE IS NOT BUILT HERE
+#   builddocsearchdb is a MATLAB function. This action writes the script that
+#   builds it; the repository's MATLAB gate runs it. A job without MATLAB
+#   cannot honestly claim to have built a search database.
+#
+# USAGE
+#     - uses: astrobayer/ci-actions/matlab-docs@v1.1.0
+#       with:
+#         config: .github/matlab-docs.json
+#
+#   Pin an immutable tag, never a moving one - see README.md.
+#
+# Created: 2026-09-20
+# Author:  Developed by Matthias Weigelt with the help of Anthropic
+#          Claude Opus 5, 2026-09-20
+
+name: MATLAB documentation in sync
+description: >
+  Generate HTML reference pages, helptoc.xml, info.xml, the search-database
+  build script, the error-identifier page and the executed-documentation test
+  class from the help blocks, and fail when the committed tree differs.
+
+inputs:
+  config:
+    description: >
+      Per-repository configuration, as an ordinary path from the working
+      directory - which is the repository root in a normal job, so the
+      default is right unless root is set to a subfolder, and then this
+      path names that subfolder too.
+    required: false
+    default: .github/matlab-docs.json
+  root:
+    description: Repository root.
+    required: false
+    default: .
+  mode:
+    description: >
+      check (default) fails on drift and writes nothing; write regenerates the
+      tree, which belongs in a person's working copy, not in CI.
+    required: false
+    default: check
+  python:
+    description: Python interpreter.
+    required: false
+    default: python3
+
+runs:
+  using: composite
+  steps:
+    - name: Documentation generated from the help blocks
+      shell: bash
+      # Inputs travel as environment variables, never interpolated into the
+      # command line: `${{ }}` inside `run:` is textual substitution and a
+      # caller controls these strings.
+      env:
+        DOCS_CONFIG: ${{ inputs.config }}
+        DOCS_ROOT: ${{ inputs.root }}
+        DOCS_MODE: ${{ inputs.mode }}
+        DOCS_PYTHON: ${{ inputs.python }}
+      run: |
+        case "$DOCS_MODE" in
+          check|write) ;;
+          *) echo "matlab-docs: mode must be check or write, not '$DOCS_MODE'" >&2
+             exit 2 ;;
+        esac
+        "$DOCS_PYTHON" "$GITHUB_ACTION_PATH/generate.py" \
+          --config "$DOCS_CONFIG" --root "$DOCS_ROOT" "--$DOCS_MODE"

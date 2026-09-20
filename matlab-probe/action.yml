@@ -70,7 +70,7 @@ runs:
   using: composite
   steps:
     - name: Verify MATLAB on PATH (self-hosted)
-      uses: matlab-actions/run-command@v3
+      uses: matlab-actions/run-command@bfa857648f4895aa98a446fe41c85e0788421ed5 # v3
       with:
         command: >
           fprintf('MATLAB on self-hosted runner: %s\n', version);

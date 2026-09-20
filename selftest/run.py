@@ -1,0 +1,240 @@
+#!/usr/bin/env python3
+"""run.py - fault injection for the shared audit and the shared generator.
+
+WHY THIS FILE EXISTS
+  A check nobody has seen fail is not evidence. Every rule in
+  matlab-audit/audit.py and the drift detection in matlab-docs/generate.py is
+  planted with exactly one defect here; the rule must fire on it, and the
+  healthy tree must stay silent. Two "independent" gates in this organisation
+  once checked different lists under similar names - naming which instrument
+  establishes a claim, and proving it fires, is the only defence.
+
+WHAT IT ASSERTS, PER INJECTION
+  The EXACT set of rules that fire, not merely that the expected one is
+  among them. A rule that fires on the wrong defect is as bad as one that
+  does not fire at all, and a coupling between two checks - a planted error
+  identifier moves the generated catalogue too - is stated here rather than
+  discovered later.
+
+USAGE
+  python3 selftest/run.py [--verbose]
+
+  Exit code 0 = every injection behaved, 1 = at least one did not.
+
+Created: 2026-09-20
+Author:  Developed by Matthias Weigelt with the help of Anthropic
+         Claude Opus 5, 2026-09-20
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(HERE)
+HEALTHY = os.path.join(HERE, "fixtures", "healthy")
+TODAY = "2026-09-20"          # frozen, so a future footer date stays future
+
+
+# --- tiny mutation helpers -----------------------------------------------
+
+def read(tree: str, rel: str) -> str:
+    with open(os.path.join(tree, rel), encoding="utf-8") as fh:
+        return fh.read()
+
+
+def write(tree: str, rel: str, text: str) -> None:
+    full = os.path.join(tree, rel)
+    os.makedirs(os.path.dirname(full) or ".", exist_ok=True)
+    with open(full, "w", encoding="utf-8", newline="\n") as fh:
+        fh.write(text)
+
+
+def edit(tree: str, rel: str, old: str, new: str) -> None:
+    text = read(tree, rel)
+    if old not in text:
+        raise AssertionError(f"injection target not found in {rel}: {old!r}")
+    write(tree, rel, text.replace(old, new, 1))
+
+
+def drop_lines(tree: str, rel: str, pattern: str, count: int = 1) -> None:
+    out, dropped = [], 0
+    for line in read(tree, rel).split("\n"):
+        if dropped < count and re.search(pattern, line):
+            dropped += 1
+            continue
+        out.append(line)
+    if dropped != count:
+        raise AssertionError(f"injection dropped {dropped} of {count} lines "
+                             f"matching {pattern!r} in {rel}")
+    write(tree, rel, "\n".join(out))
+
+
+def patch_config(tree: str, rel: str, fn) -> None:
+    cfg = json.loads(read(tree, rel))
+    fn(cfg)
+    write(tree, rel, json.dumps(cfg, indent=2) + "\n")
+
+
+# --- the two instruments --------------------------------------------------
+
+def run_audit(tree: str) -> set:
+    proc = subprocess.run(
+        [sys.executable, os.path.join(ROOT, "matlab-audit", "audit.py"),
+         "--root", tree, "--config", os.path.join(tree, "matlab-audit.json"),
+         "--today", TODAY, "--json"],
+        capture_output=True, text=True)
+    if proc.returncode == 2:
+        return {"CONFIG-ERROR"}
+    return {f["rule"] for f in json.loads(proc.stdout)["findings"]}
+
+
+def run_docs(tree: str) -> set:
+    proc = subprocess.run(
+        [sys.executable, os.path.join(ROOT, "matlab-docs", "generate.py"),
+         "--root", tree, "--config", os.path.join(tree, "matlab-docs.json"),
+         "--check"], capture_output=True, text=True)
+    if proc.returncode == 2:
+        return {"CONFIG-ERROR"}
+    return {m.group(1) for m in
+            re.finditer(r"^(\S+): \[D1\]", proc.stdout, re.M)}
+
+
+SCALE = "+demoToolbox/scaleSeries.m"
+HELPER = "+demoToolbox/+internal/checkFinite.m"
+
+# --- audit injections -----------------------------------------------------
+# (rule set expected, name, what is planted)
+
+AUDIT_INJECTIONS = [
+    ({"A0"}, "file no profile covers",
+     lambda t: write(t, "+demoToolbox/+extra/orphan.m",
+                     read(t, HELPER))),
+    ({"A1"}, "help block removed",
+     lambda t: write(t, HELPER,
+                     "function checkFinite(x, factor)\n    disp(x + factor);\nend\n")),
+    ({"A2"}, "mandatory section REFERENCES removed",
+     lambda t: (drop_lines(t, SCALE, r"^%   REFERENCES$"),
+                drop_lines(t, SCALE, r"^%     None\. The function makes"))),
+    ({"A3"}, "footer version disagrees with Contents.m",
+     lambda t: edit(t, SCALE, "demoToolbox v0.1.0 |", "demoToolbox v9.9.9 |")),
+    ({"A4"}, "footer date in the future",
+     lambda t: edit(t, SCALE, "| 2026-09-20 11:00", "| 2099-01-01 11:00")),
+    ({"A5", "A10"}, "identifier documented that nothing raises or names",
+     lambda t: edit(t, SCALE,
+                    "%       demoToolbox:scaleSeries:empty      - x holds no samples.",
+                    "%       demoToolbox:scaleSeries:empty      - x holds no samples.\n"
+                    "%       demoToolbox:scaleSeries:neverRaised - nothing raises this.")),
+    ({"A6"}, "identifier raised that nothing documents",
+     lambda t: edit(t, SCALE, "    y = x * factor;",
+                    "    if factor == 0\n"
+                    "        error(\"demoToolbox:scaleSeries:undocumented\", \"no.\");\n"
+                    "    end\n    y = x * factor;")),
+    ({"A7", "A10"}, "identifier without the toolbox prefix",
+     lambda t: (edit(t, SCALE, "demoToolbox:scaleSeries:notFinite",
+                     "wrongPrefix:scaleSeries:notFinite"),
+                edit(t, HELPER, "demoToolbox:scaleSeries:notFinite",
+                     "wrongPrefix:scaleSeries:notFinite"))),
+    ({"A8"}, "INPUTS entry without its (size)",
+     lambda t: edit(t, SCALE, "%     x       (1,:) double   same as y",
+                    "%     x       double   same as y")),
+    ({"A9", "A10"}, "documented identifier not under a cause heading",
+     lambda t: drop_lines(t, SCALE, r"^%     Input geometry:$")),
+    ({"A10"}, "catalogue edited by hand",
+     lambda t: write(t, "docs/errorIdentifiers.md",
+                     read(t, "docs/errorIdentifiers.md") + "\nstale row\n")),
+    ({"A11"}, "exemption that no longer hides anything",
+     lambda t: patch_config(t, "matlab-audit.json", lambda c: c.setdefault(
+         "exemptions", []).append(
+             {"file": SCALE, "rule": "A2",
+              "reason": "planted by the self-test: nothing to hide"}))),
+    (set(), "an exemption with a reason silences its own finding",
+     lambda t: (drop_lines(t, SCALE, r"^%   REFERENCES$"),
+                drop_lines(t, SCALE, r"^%     None\. The function makes"),
+                patch_config(t, "matlab-audit.json", lambda c: c.setdefault(
+                    "exemptions", []).append(
+                        {"file": SCALE, "rule": "A2",
+                         "reason": "planted by the self-test: REFERENCES is "
+                                   "removed on purpose"})))),
+    ({"CONFIG-ERROR"}, "exemption without a reason refuses to run",
+     lambda t: patch_config(t, "matlab-audit.json", lambda c: c.setdefault(
+         "exemptions", []).append({"file": SCALE, "rule": "A2"}))),
+    ({"CONFIG-ERROR"}, "version authority that does not hold a version",
+     lambda t: edit(t, "+demoToolbox/Contents.m", "% Version 0.1.0",
+                    "% version withheld")),
+]
+
+# --- generator injections -------------------------------------------------
+
+DOCS_INJECTIONS = [
+    ({"html/demoToolbox.scaleSeries.html"}, "help text edited, page not",
+     lambda t: edit(t, SCALE, "Multiplies a finite series",
+                    "Multiplies a finite series, differently now,")),
+    ({"html/index.html"}, "a generated page deleted",
+     lambda t: os.remove(os.path.join(t, "html", "index.html"))),
+    ({"html/demoToolbox.scaleSeries.html", "tests/TestHelpExamples.m"},
+     "an EXAMPLE added but the executed-documentation class not regenerated",
+     lambda t: edit(t, SCALE,
+                    "%     y = demoToolbox.scaleSeries([1 2 3], 2);",
+                    "%     y = demoToolbox.scaleSeries([1 2 3], 2);\n"
+                    "%\n"
+                    "%     % Scale by a half.\n"
+                    "%     y = demoToolbox.scaleSeries([1 2 3], 0.5);")),
+    ({"html/demoToolbox.scaleSeries.html", "html/errorIdentifiers.html"},
+     "an identifier renamed in the help block only",
+     lambda t: edit(t, SCALE, "demoToolbox:scaleSeries:empty      -",
+                    "demoToolbox:scaleSeries:noSamples  -")),
+]
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--verbose", action="store_true")
+    args = ap.parse_args(argv)
+    failures, checks = [], 0
+
+    def report(ok: str, name: str, got, want) -> None:
+        nonlocal checks
+        checks += 1
+        if got != want:
+            failures.append(f"{ok}: {name}: fired {sorted(got)}, "
+                            f"expected {sorted(want)}")
+            print(f"  FAIL  {ok}: {name}: fired {sorted(got)}, "
+                  f"expected {sorted(want)}")
+        elif args.verbose:
+            print(f"  ok    {ok}: {name}: {sorted(got) or 'silent'}")
+
+    with tempfile.TemporaryDirectory() as tmp:
+        base = os.path.join(tmp, "healthy")
+        shutil.copytree(HEALTHY, base)
+        print("healthy tree (nothing planted)")
+        report("audit", "stays silent", run_audit(base), set())
+        report("docs", "stays in sync", run_docs(base), set())
+
+        print(f"\naudit: {len(AUDIT_INJECTIONS)} injections")
+        for i, (want, name, mutate) in enumerate(AUDIT_INJECTIONS):
+            tree = os.path.join(tmp, f"audit{i}")
+            shutil.copytree(HEALTHY, tree)
+            mutate(tree)
+            report("audit", name, run_audit(tree), want)
+
+        print(f"\ndocs: {len(DOCS_INJECTIONS)} injections")
+        for i, (want, name, mutate) in enumerate(DOCS_INJECTIONS):
+            tree = os.path.join(tmp, f"docs{i}")
+            shutil.copytree(HEALTHY, tree)
+            mutate(tree)
+            report("docs", name, run_docs(tree), want)
+
+    print(f"\nselftest: {checks} check(s), "
+          + ("all behaved" if not failures else f"{len(failures)} failed"))
+    return 1 if failures else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

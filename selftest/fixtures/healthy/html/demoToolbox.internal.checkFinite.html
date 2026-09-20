@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8"/>
+<title>demoToolbox.internal.checkFinite</title>
+<style>
+body { font-family: Helvetica, Arial, sans-serif; margin: 2em auto;
+       max-width: 52em; line-height: 1.45; color: #1a1a1a; }
+h1 { font-size: 1.6em; border-bottom: 1px solid #ccc; padding-bottom: .3em; }
+h2 { font-size: 1.1em; margin-top: 1.8em; text-transform: uppercase;
+     letter-spacing: .06em; color: #444; }
+pre { background: #f5f5f5; padding: .7em 1em; overflow-x: auto; }
+code { font-family: Consolas, Menlo, monospace; }
+table { border-collapse: collapse; width: 100%; }
+th, td { border: 1px solid #ddd; padding: .35em .6em; vertical-align: top;
+         text-align: left; font-size: .95em; }
+th { background: #f0f0f0; }
+.footer { margin-top: 3em; border-top: 1px solid #ccc; padding-top: .6em;
+          color: #666; font-size: .85em; }
+</style>
+</head>
+<body>
+<h1>demoToolbox.internal.checkFinite</h1>
+<p>Refuse a non-finite series or factor on the caller&#x27;s behalf.</p>
+<h2>Syntax</h2>
+<pre><code>demoToolbox.internal.checkFinite(x, factor)</code></pre>
+<h2>Description</h2>
+<p>Raises the caller&#x27;s identifier when either argument is non-finite. The check lives here because more than one public function will need it, and the identifier stays the caller&#x27;s because that is what a user sees and catches.</p>
+<h2>Inputs</h2>
+<table>
+<tr><th>name</th><th>size</th><th>type</th><th>default</th><th>description</th></tr>
+<tr><td><code>x</code></td><td>1,:</td><td><code>double</code></td><td>&mdash;</td><td>same as the caller&#x27;s Series to check.</td></tr>
+<tr><td><code>factor</code></td><td>1,1</td><td><code>double</code></td><td>&mdash;</td><td>dimensionless Scale factor to check.</td></tr>
+</table>
+<h2>Outputs</h2>
+<p>(none)</p>
+<h2>Accuracy</h2>
+<p>Not applicable: the function computes no number, it only refuses.</p>
+<h2>Errors</h2>
+<p>None of its own. It raises the identifier documented by the public function that calls it, which the audit resolves over the whole tree.</p>
+<h2>Example</h2>
+<p>Passes silently on finite input.</p>
+<pre><code>demoToolbox.internal.checkFinite([1 2 3], 2);</code></pre>
+<h2>Limitations</h2>
+<p>Says nothing about which of the two arguments was at fault beyond the message text.</p>
+<h2>References</h2>
+<p>None.</p>
+<h2>See also</h2>
+<p><code>demoToolbox.scaleSeries</code></p>
+<p class="footer">demoToolbox v0.1.0 - generated from the help block of +demoToolbox/+internal/checkFinite.m by ci-actions/matlab-docs. Do not edit.</p>
+</body>
+</html>

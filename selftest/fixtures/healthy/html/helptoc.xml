@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<toc version="2.0">
+    <tocitem target="index.html">demoToolbox Toolbox
+        <tocitem target="demoToolbox.internal.checkFinite.html">demoToolbox.internal.checkFinite</tocitem>
+        <tocitem target="demoToolbox.scaleSeries.html">demoToolbox.scaleSeries</tocitem>
+        <tocitem target="errorIdentifiers.html">Error identifiers</tocitem>
+    </tocitem>
+</toc>

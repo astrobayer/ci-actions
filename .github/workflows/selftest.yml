@@ -1,0 +1,83 @@
+# Fault injection over the shared audit and the shared generator, plus the
+# first execution of both composite actions by a real runner.
+#
+# WHY THIS IS ITS OWN PULL REQUEST
+#   A workflow change is never mixed with anything else (GUIDE section 1,
+#   standing rules): you read it line by line before merging, and a diff that
+#   also carried 2 900 lines of audit would not get that reading. The actions
+#   and their self-tests merged in #6; this file is only what runs them.
+#
+# WHY IT ALSO CALLS THE TWO ACTIONS
+#   #6 recorded a debt: neither action.yml had ever been loaded by a GitHub
+#   runner. matlab-probe is the precedent for why that matters - the
+#   composite-action schema rejects `timeout-minutes` on a step, and only the
+#   runner ever said so. The two `uses: ./...` steps below are what discharge
+#   that debt: they load each action file and run it against the fixture
+#   toolbox, which is known to be clean and in sync.
+#
+# NO NEW REQUIRED CONTEXT
+#   ci-actions has no required status checks (GUIDE section 2); a pull request
+#   is its requirement. This workflow adds a check that is visible and not
+#   required, so no ruleset changes and no consumer is affected.
+#
+# Created: 2026-09-20
+# Author:  Developed by Matthias Weigelt with the help of Anthropic
+#          Claude Opus 5, 2026-09-20
+
+name: selftest
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  selftest:
+    name: selftest
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      # Pinned to a commit SHA, tag in the comment - README.md, "Third-party
+      # actions are pinned to a commit".
+      #
+      # WHY v6 AND NOT THE v4 THE OTHER REPOSITORIES RUN
+      #   The first run of this workflow, 35499672562, ended with:
+      #
+      #     ##[warning]Node.js 20 is deprecated. The following actions target
+      #     Node.js 20 but are being forced to run on Node.js 24:
+      #     actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      #
+      #   That pin is what gracefoReading and NonGravForces run today, so use
+      #   was the wrong evidence to weigh: the runner is deprecating it. The
+      #   SHA below is the one README.md has carried since 2026-09-06,
+      #   confirmed by the owner as v6 on 2026-09-20 - this session cannot
+      #   read actions/checkout itself, so the confirmation is the authority.
+      #
+      #   gracefoReading and NonGravForces still carry the v4 pin and each
+      #   needs its own pull request in its own repository.
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+
+      - name: Python version this ran on
+        run: python3 --version
+
+      - name: Fault injection - every check fires on its planted defect
+        run: python3 selftest/run.py --verbose
+
+      # The first time either action file is loaded by a runner. A schema the
+      # runner refuses fails here, in this repository, instead of in the first
+      # consumer that adopts it.
+      - name: matlab-audit against the fixture toolbox
+        uses: ./matlab-audit
+        with:
+          config: selftest/fixtures/healthy/matlab-audit.json
+          root: selftest/fixtures/healthy
+
+      - name: matlab-docs against the fixture toolbox
+        uses: ./matlab-docs
+        with:
+          config: selftest/fixtures/healthy/matlab-docs.json
+          root: selftest/fixtures/healthy
+          mode: check

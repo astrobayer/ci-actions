@@ -1,0 +1,80 @@
+# The shared static audit of the astrobayer MATLAB toolboxes (C-01).
+#
+# WHY A COMPOSITE ACTION AND NOT A REUSABLE WORKFLOW
+#   A called workflow renames every check to "<caller job> / <called job>",
+#   and six of the seven repositories have rulesets naming their contexts
+#   exactly. A composite action changes no job name and no context, so a
+#   repository adopts it in its own pull request with no ruleset edit - which
+#   is what C-01 requires: each existing repository switches separately and
+#   must reproduce its current audit verdict.
+#
+# WHAT IT REPLACES
+#   Four static audits written separately: gracefoReading's docsrc/auditHelp.py,
+#   NonGravForces' and referenceSystem's auditPackage.py, lsqvce's
+#   dev/docs_src/audit_tree.py. They agree on what a help block is for and on
+#   nothing else, so a rule tightened in one of them reaches one repository.
+#
+# MEASURED, 2026-09-20
+#   Run over gracefoReading fe40f3f with the example configuration in
+#   examples/gracefoReading.json: 36 files, clean - the same verdict its own
+#   auditHelp.py gives ("AUDIT: clean - 36 help blocks conform to the
+#   standard"). That measurement is what makes the switch a configuration
+#   change rather than a rewrite of 36 help blocks.
+#
+# WHAT IT NEEDS
+#   python3 on the runner and nothing else: no MATLAB, no licence, no network,
+#   no third-party package. The audit is the static half of the gate; each
+#   repository's MATLAB gate remains the other half.
+#
+# USAGE
+#     - uses: astrobayer/ci-actions/matlab-audit@v1.1.0
+#       with:
+#         config: .github/matlab-audit.json
+#
+#   Pin an immutable tag, never a moving one - see README.md.
+#
+# Created: 2026-09-20
+# Author:  Developed by Matthias Weigelt with the help of Anthropic
+#          Claude Opus 5, 2026-09-20
+
+name: MATLAB static audit
+description: >
+  Audit MATLAB help blocks against the shared template: sections, the
+  provenance footer against one version authority, error-identifier agreement
+  in both directions, and the generated identifier catalogue.
+
+inputs:
+  config:
+    description: >
+      Per-repository configuration, as an ordinary path from the working
+      directory - which is the repository root in a normal job, so the
+      default is right unless root is set to a subfolder, and then this
+      path names that subfolder too.
+    required: false
+    default: .github/matlab-audit.json
+  root:
+    description: Repository root to audit.
+    required: false
+    default: .
+  python:
+    description: >
+      Python interpreter. python3 everywhere except a Windows runner that
+      only installs the py launcher, where "python" is the working name.
+    required: false
+    default: python3
+
+runs:
+  using: composite
+  steps:
+    - name: Shared static audit
+      shell: bash
+      # The inputs travel as environment variables, never interpolated into
+      # the command line: a `${{ }}` inside `run:` is textual substitution,
+      # and a caller controls these strings.
+      env:
+        AUDIT_CONFIG: ${{ inputs.config }}
+        AUDIT_ROOT: ${{ inputs.root }}
+        AUDIT_PYTHON: ${{ inputs.python }}
+      run: >
+        "$AUDIT_PYTHON" "$GITHUB_ACTION_PATH/audit.py"
+        --config "$AUDIT_CONFIG" --root "$AUDIT_ROOT"

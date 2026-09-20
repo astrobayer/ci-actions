@@ -1,0 +1,24 @@
+{
+  "toolbox": "timeSeriesPreparation",
+  "summary": "Instrument-level time-series preparation for GRACE and GRACE-FO.",
+  "version": {
+    "file": "+timeSeriesPreparation/Contents.m",
+    "pattern": "^% Version (\\d+\\.\\d+\\.\\d+)"
+  },
+  "sources": ["+timeSeriesPreparation"],
+  "exclude": ["**/Contents.m"],
+  "pages": [
+    "+timeSeriesPreparation/*.m",
+    "+timeSeriesPreparation/+spectral/*.m",
+    "+timeSeriesPreparation/+tsmodels/*.m"
+  ],
+  "entries": "template",
+  "output": "html",
+  "infoXml": "info.xml",
+  "matlabRelease": "R2024b",
+  "testClass": {
+    "path": "tests/TestHelpExamples.m",
+    "tags": ["contract"]
+  },
+  "exampleExclude": []
+}

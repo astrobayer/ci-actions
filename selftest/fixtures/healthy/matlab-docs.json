@@ -1,0 +1,19 @@
+{
+  "toolbox": "demoToolbox",
+  "summary": "Fixture toolbox for the ci-actions self-tests.",
+  "version": {
+    "file": "+demoToolbox/Contents.m",
+    "pattern": "^% Version (\\d+\\.\\d+\\.\\d+)"
+  },
+  "sources": ["+demoToolbox"],
+  "exclude": ["**/Contents.m"],
+  "pages": ["+demoToolbox/*.m", "+demoToolbox/+internal/*.m"],
+  "entries": "template",
+  "output": "html",
+  "infoXml": "info.xml",
+  "matlabRelease": "R2024b",
+  "testClass": {
+    "path": "tests/TestHelpExamples.m",
+    "tags": ["contract"]
+  }
+}

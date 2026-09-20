@@ -1,0 +1,91 @@
+{
+  "toolbox": "gracefoReading",
+  "version": {
+    "file": "+gracefoReading/Contents.m",
+    "pattern": "^% Version (\\d+\\.\\d+\\.\\d+)"
+  },
+  "sources": [
+    "+gracefoReading",
+    "tests",
+    "examples",
+    "ci",
+    "buildfile.m",
+    "setupGraceFOReading.m"
+  ],
+  "identifierPrefix": "gracefoReading",
+  "profiles": [
+    {
+      "name": "contents",
+      "match": [
+        "**/Contents.m"
+      ],
+      "skip": true
+    },
+    {
+      "name": "public",
+      "match": [
+        "+gracefoReading/*.m",
+        "+gracefoReading/+internal/*.m"
+      ],
+      "sections": [
+        "SYNTAX",
+        "DESCRIPTION",
+        "INPUT",
+        "OUTPUT",
+        "ACCURACY AND LIMITATIONS",
+        "EXAMPLE|EXAMPLES"
+      ],
+      "optionsSection": null,
+      "entries": "labelled",
+      "footer": "labelled",
+      "errorGroups": false,
+      "identifiers": true,
+      "warnings": true,
+      "seeAlso": false
+    },
+    {
+      "name": "tests",
+      "match": [
+        "tests/*.m"
+      ],
+      "sections": [
+        "DESCRIPTION",
+        "COVERAGE"
+      ],
+      "optionsSection": null,
+      "entries": "off",
+      "footer": "labelled",
+      "identifiers": false,
+      "seeAlso": false
+    },
+    {
+      "name": "scripts",
+      "match": [
+        "examples/*.m",
+        "ci/*.m"
+      ],
+      "sections": [
+        "DESCRIPTION"
+      ],
+      "optionsSection": null,
+      "entries": "off",
+      "footer": "labelled",
+      "identifiers": false,
+      "seeAlso": false
+    },
+    {
+      "name": "root",
+      "match": [
+        "*.m"
+      ],
+      "sections": [
+        "DESCRIPTION"
+      ],
+      "optionsSection": null,
+      "entries": "off",
+      "footer": "labelled",
+      "identifiers": false,
+      "seeAlso": false
+    }
+  ]
+}
