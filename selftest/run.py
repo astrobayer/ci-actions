@@ -450,6 +450,113 @@ RELEASE_FILE_INJECTIONS = [
 ]
 
 
+
+# --- routing: every rule of ci-route/route.py, and the lint --------------
+# (expected runner, name, context). "none" means refused. Each row plants
+# exactly one condition; the healthy rows prove the rule stays silent.
+
+sys.path.insert(0, os.path.join(ROOT, "ci-route"))
+import route as _route  # noqa: E402
+import lint as _lint    # noqa: E402
+
+_PUB = {"event": "pull_request", "private": "false", "actor": "matweigelt",
+        "triggering_actor": "matweigelt", "repository": "astrobayer/x",
+        "pr_head_repo": "astrobayer/x", "author_permission": "admin"}
+_MEMBER = dict(_PUB, actor="colleague", triggering_actor="colleague",
+               author_permission="write")
+_PRIV = dict(_PUB, private="true")
+
+ROUTE_CASES = [
+    ("a8", "public, owner's pull request -> A8 (default policy a8)", _PUB),
+    ("hosted", "public, member's pull request -> hosted", _MEMBER),
+    ("a8", "private, member's pull request -> A8 (R-4)",
+     dict(_PRIV, actor="colleague", triggering_actor="colleague",
+          author_permission="write")),
+    ("none", "R-1 pull_request_target refused",
+     dict(_PUB, event="pull_request_target")),
+    ("none", "R-1 issue_comment refused", dict(_PUB, event="issue_comment")),
+    ("none", "R-2 pull request from a fork refused",
+     dict(_PUB, pr_head_repo="stranger/x")),
+    ("none", "R-2 pull request with no head repository refused",
+     dict(_PUB, pr_head_repo="")),
+    ("none", "R-3 author with read access refused",
+     dict(_MEMBER, author_permission="read")),
+    ("none", "R-3 permission lookup failed (empty) refused - fail closed",
+     dict(_MEMBER, author_permission="")),
+    ("none", "R-4 private + policy hosted refused",
+     dict(_PRIV, policy="hosted")),
+    ("none", "R-4 private + request hosted refused",
+     dict(_PRIV, event="workflow_dispatch", request="hosted")),
+    ("hosted", "R-5 re-run by the owner of a member's run stays hosted",
+     dict(_MEMBER, triggering_actor="matweigelt")),
+    ("hosted", "R-5 member re-running the owner's run stays hosted",
+     dict(_PUB, triggering_actor="colleague")),
+    ("hosted", "R-5 allow-list is exact, not a prefix",
+     dict(_PUB, actor="matweigelt2", triggering_actor="matweigelt2")),
+    ("a8", "R-5 allow-list is case-insensitive",
+     dict(_PUB, actor="MatWeigelt", triggering_actor="MATWEIGELT")),
+    ("a8", "R-5 allow-list input replaces the default",
+     dict(_MEMBER, users="colleague, matweigelt")),
+    ("hosted", "R-6 policy hosted keeps the owner off A8",
+     dict(_PUB, policy="hosted")),
+    ("hosted", "R-6 policy balanced: pull request -> hosted",
+     dict(_PUB, policy="balanced")),
+    ("a8", "R-6 policy balanced: push to main -> A8",
+     dict(_PUB, policy="balanced", event="push")),
+    ("none", "R-6 policy a8-only refuses a member",
+     dict(_MEMBER, policy="a8-only")),
+    ("a8", "R-6 policy a8-only admits the owner",
+     dict(_PUB, policy="a8-only")),
+    ("none", "R-6 unknown policy refused, not defaulted",
+     dict(_PUB, policy="fast")),
+    ("none", "R-7 member requesting a8 refused",
+     dict(_MEMBER, event="workflow_dispatch", request="a8")),
+    ("hosted", "R-7 owner requesting hosted gets hosted",
+     dict(_PUB, event="workflow_dispatch", request="hosted")),
+    ("none", "R-7 unknown request refused", dict(_PUB, request="gpu")),
+    ("a8", "schedule by the owner -> A8", dict(_PUB, event="schedule")),
+    ("none", "R-4 visibility missing from the payload refused, not 'public'",
+     dict(_PUB, private="")),
+]
+
+# (expected findings, name, workflow text)
+_GOOD_FLOW = """name: ci
+on:
+  pull_request:
+  push:
+    branches: [main]
+jobs:
+  route:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo route
+  matlab:
+    needs: [audit, route]
+    runs-on: ${{ fromJSON(needs.route.outputs.runs-on) }}   # self-hosted via route
+    steps:
+      - run: echo ok
+"""
+LINT_CASES = [
+    (set(), "a routed workflow is silent (comment naming self-hosted ignored)",
+     _GOOD_FLOW),
+    ({"W1"}, "runs-on list naming self-hosted",
+     _GOOD_FLOW.replace("${{ fromJSON(needs.route.outputs.runs-on) }}",
+                        "[self-hosted, Windows]")),
+    ({"W1"}, "matrix os naming self-hosted",
+     _GOOD_FLOW.replace("    steps:\n      - run: echo ok",
+                        "    strategy:\n      matrix:\n        os: [self-hosted]\n"
+                        "    steps:\n      - run: echo ok")),
+    ({"W2"}, "pull_request_target trigger",
+     _GOOD_FLOW.replace("  pull_request:\n", "  pull_request_target:\n")),
+    ({"W2"}, "workflow_run trigger",
+     _GOOD_FLOW.replace("  pull_request:\n", "  workflow_run:\n")),
+    ({"W3"}, "route outputs read without needing route",
+     _GOOD_FLOW.replace("needs: [audit, route]", "needs: [audit]")),
+    (set(), "a job named 'runAllTests (self-hosted)' is not a selection",
+     _GOOD_FLOW.replace("  matlab:\n", "  matlab:\n    name: runAllTests (self-hosted)\n")),
+]
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--verbose", action="store_true")
@@ -484,9 +591,18 @@ def main(argv=None) -> int:
         planted = os.path.join(tmp, "planted.py")
         with open(planted, "w", encoding="utf-8") as fh:
             fh.write('"""A docstring quoting a regex: \\d+ without the r."""\n')
+        # The WORDING of this SyntaxWarning is the interpreter's, not ours:
+        # Python 3.12 says "invalid escape sequence '\d'", the interpreter on
+        # the runner image of 2026-11 says '"\d" is an invalid escape
+        # sequence...'. Asserting the text made this check fail on a runner
+        # upgrade with nothing wrong (selftest run on 2026-11-13). What is
+        # asserted is the fact: exactly one warning, about the \d escape.
+        got = compile_warnings([planted])
         report("source", "an invalid escape in a non-raw string is caught",
-               {s.split(": ", 1)[1] for s in compile_warnings([planted])},
-               {"invalid escape sequence '\\d'"})
+               {"invalid escape \\d" for w in got
+                if "invalid escape sequence" in w and "\\d" in w}
+               if len(got) == 1 else got,
+               {"invalid escape \\d"})
         raw = os.path.join(tmp, "rawok.py")
         with open(raw, "w", encoding="utf-8") as fh:
             fh.write('r"""A docstring quoting a regex: \\d+ with the r."""\n')
@@ -601,6 +717,29 @@ def main(argv=None) -> int:
         for want, name, contents, tags, pattern in RELEASE_FILE_INJECTIONS:
             report("release", name, run_release_file(contents, tags, pattern),
                    want)
+
+
+        print(f"\nrouting: {len(ROUTE_CASES)} decisions")
+        for want, name, ctx in ROUTE_CASES:
+            report("route", name, _route.decide(ctx)["runner"], want)
+        for name, ctx in (("a refusal is marked refused", dict(_PUB, event="issue_comment")),):
+            report("route", name, _route.decide(ctx)["refused"], True)
+        report("route", "a8 runs-on is the label list",
+               json.loads(_route.decide(_PUB)["runs_on"]), ["self-hosted", "Windows"])
+        report("route", "hosted runs-on defaults to windows-latest",
+               json.loads(_route.decide(_MEMBER)["runs_on"]), "windows-latest")
+
+        print(f"\nworkflow lint: {len(LINT_CASES)} injections")
+        for want, name, text in LINT_CASES:
+            planted = os.path.join(tmp, "flow.yml")
+            with open(planted, "w", encoding="utf-8") as fh:
+                fh.write(text)
+            got = {f.split(": ")[1].split()[0] for f in _lint.findings(planted)}
+            report("lint", name, got, want)
+        report("lint", "this repository's own workflows are clean",
+               _lint.lint([os.path.join(ROOT, ".github", "workflows")]), set())
+        report("lint", "the template workflow is clean",
+               _lint.lint([os.path.join(ROOT, "templates")]), set())
 
     print(f"\nselftest: {checks} check(s), "
           + ("all behaved" if not failures else f"{len(failures)} failed"))

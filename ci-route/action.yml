@@ -1,0 +1,151 @@
+# Decide where the MATLAB job of this run may execute: A8 (self-hosted,
+# licensed MATLAB, data pools) or a GitHub-hosted runner, or nowhere.
+#
+# WHY THIS EXISTS
+#   Until 2026-11-13 every MATLAB job in the organisation hard-coded
+#   `runs-on: [self-hosted, Windows]`, in the seven PUBLIC repositories as
+#   well, under `on: pull_request`. A runner that holds a licence, the data
+#   pools and a persistent work folder must not take code from whoever can
+#   open a pull request. The rules live in route.py (one authority); the
+#   prose explanation is docs/CI_GUIDE.md section 2.
+#
+# WHAT THE CALLER GETS (outputs)
+#   runner    a8 | hosted | none
+#   runs-on   JSON for `runs-on: ${{ fromJSON(needs.route.outputs.runs-on) }}`
+#   trusted   true when actor AND triggering actor are on the A8 allow-list
+#   refused   true when the run must not execute MATLAB at all
+#   reason    one line, quoting the rule (R-1 ... R-7) that decided
+#
+# THE ROUTE JOB NEVER FAILS, ON PURPOSE
+#   A failed `needs:` job SKIPS its dependants and GitHub counts a skipped
+#   job as a passing required check. A refusal therefore travels as
+#   runner=none and is turned red by matlab-setup inside the gate job, whose
+#   context IS required. See route.py, "WHAT A REFUSAL DOES".
+#
+# USAGE (the calling job runs on ubuntu-latest; ~10 s)
+#   route:
+#     runs-on: ubuntu-latest
+#     timeout-minutes: 5
+#     permissions: { contents: read }
+#     outputs:
+#       runner:  ${{ steps.route.outputs.runner }}
+#       runs-on: ${{ steps.route.outputs.runs-on }}
+#       reason:  ${{ steps.route.outputs.reason }}
+#     steps:
+#       - id: route
+#         uses: astrobayer/ci-actions/ci-route@v1.4.0
+#         with:
+#           policy: ${{ vars.CI_MATLAB_RUNNER }}
+#           request: ${{ inputs.runner }}
+#
+#   Pin an immutable tag, never a moving one - see README.md.
+#
+# Created: 2026-11-13
+# Author:  Developed by Matthias Weigelt with the help of Anthropic
+#          Claude Opus 5.5, 2026-11-13
+
+name: Route the MATLAB job
+description: >
+  Decide whether the MATLAB job runs on the self-hosted runner A8, on a
+  GitHub-hosted runner, or not at all - members only, A8 on public
+  repositories only for the allow-listed users.
+
+inputs:
+  policy:
+    description: a8 | balanced | hosted | a8-only (empty = a8). Usually vars.CI_MATLAB_RUNNER.
+    required: false
+    default: ""
+  request:
+    description: Per-run request from a workflow_dispatch input - auto | a8 | hosted (may narrow, never widen).
+    required: false
+    default: ""
+  users:
+    description: Comma-separated logins allowed on A8 from PUBLIC repositories (empty = matweigelt).
+    required: false
+    default: ""
+  a8-labels:
+    description: Comma-separated labels selecting A8 (empty = self-hosted,Windows).
+    required: false
+    default: ""
+  hosted:
+    description: GitHub-hosted image for MATLAB on public repositories (empty = windows-latest).
+    required: false
+    default: ""
+  lint:
+    description: Run the workflow lint (W1-W3) and refuse on findings - true | false.
+    required: false
+    default: "true"
+  github-token:
+    description: Token for the author-permission lookup (metadata read is enough).
+    required: false
+    default: ${{ github.token }}
+
+outputs:
+  runner:
+    description: a8 | hosted | none
+    value: ${{ steps.decide.outputs.runner }}
+  runs-on:
+    description: JSON value for runs-on
+    value: ${{ steps.decide.outputs.runs-on }}
+  trusted:
+    description: true when actor and triggering actor are allow-listed
+    value: ${{ steps.decide.outputs.trusted }}
+  refused:
+    description: true when MATLAB must not run
+    value: ${{ steps.decide.outputs.refused }}
+  reason:
+    description: The rule that decided, one line
+    value: ${{ steps.decide.outputs.reason }}
+
+runs:
+  using: composite
+  steps:
+    # Only the workflow folder, and no credential left in .git/config: the
+    # route job needs to read files, nothing else.
+    - name: Workflow files for the lint
+      if: inputs.lint == 'true'
+      uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      with:
+        sparse-checkout: .github
+        persist-credentials: false
+        path: .ci-route-checkout
+
+    - name: Author permission (pull requests only)
+      id: perm
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.github-token }}
+        AUTHOR: ${{ github.event.pull_request.user.login }}
+      run: |
+        perm=""
+        if [ "$GITHUB_EVENT_NAME" = "pull_request" ] && [ -n "$AUTHOR" ]; then
+          # Fail CLOSED: an API error leaves perm empty, which route.py
+          # refuses under R-3 with the reason printed.
+          perm="$(gh api "repos/$GITHUB_REPOSITORY/collaborators/$AUTHOR/permission" \
+                   -q .permission 2>/dev/null || true)"
+        fi
+        echo "permission=$perm" >> "$GITHUB_OUTPUT"
+        echo "author=${AUTHOR:-n/a} permission=${perm:-n/a}"
+
+    - name: Decide
+      id: decide
+      shell: bash
+      env:
+        ROUTE_AUTHOR_PERMISSION: ${{ steps.perm.outputs.permission }}
+        ROUTE_POLICY: ${{ inputs.policy }}
+        ROUTE_REQUEST: ${{ inputs.request }}
+        ROUTE_USERS: ${{ inputs.users }}
+        ROUTE_A8_LABELS: ${{ inputs.a8-labels }}
+        ROUTE_HOSTED: ${{ inputs.hosted }}
+        ROUTE_LINT: ${{ inputs.lint }}
+      run: |
+        if [ "$ROUTE_LINT" = "true" ]; then
+          if ! python3 "$GITHUB_ACTION_PATH/lint.py" .ci-route-checkout/.github/workflows; then
+            reason="workflow lint found W1-W3 findings (see annotations) - fix the workflow files"
+            printf 'runner=none\nruns-on="ubuntu-latest"\ntrusted=false\nrefused=true\nreason=%s\n' \
+              "$reason" | tee -a "$GITHUB_OUTPUT"
+            echo "::warning title=ci-route::none - $reason"
+            exit 0
+          fi
+        fi
+        python3 "$GITHUB_ACTION_PATH/route.py" --emit "$GITHUB_OUTPUT"

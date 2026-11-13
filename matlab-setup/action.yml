@@ -1,0 +1,90 @@
+# Make MATLAB available on whichever runner ci-route chose, or fail with the
+# reason the route refused.
+#
+# WHY ONE ACTION FOR BOTH RUNNERS
+#   On A8 MATLAB is installed and licensed; the job only has to prove it is
+#   callable (what matlab-probe did). On a GitHub-hosted runner of a PUBLIC
+#   repository MathWorks licenses base MATLAB and selected toolboxes through
+#   setup-matlab at no cost. The caller should not need to know which of the
+#   two it got: one step, `runner` from ci-route, and the rest of the job is
+#   identical.
+#
+# runner=none IS A FAILURE HERE, ON PURPOSE
+#   ci-route never fails (a failed `needs:` job would SKIP this job, and a
+#   skipped job passes a required check). The refusal arrives here as
+#   runner=none and turns the required context red, with the rule quoted.
+#
+# NO STEP-LEVEL timeout-minutes IN HERE
+#   The composite schema rejects the key (measured, README "Known
+#   limitation"). The caller's `uses:` step and the job-level cap carry it.
+#
+# NO bash ON A8
+#   The A8 service has no bash on PATH (README, measured 2026-09-20). Every
+#   step that can run there is a matlab-actions step; the bash steps are
+#   guarded to runner none (ubuntu-latest) and hosted.
+#
+# USAGE
+#   - uses: astrobayer/ci-actions/matlab-setup@v1.4.0
+#     timeout-minutes: 15
+#     with:
+#       runner: ${{ needs.route.outputs.runner }}
+#       reason: ${{ needs.route.outputs.reason }}
+#       products: ${{ vars.CI_MATLAB_PRODUCTS }}   # hosted only, optional
+#
+# Created: 2026-11-13
+# Author:  Developed by Matthias Weigelt with the help of Anthropic
+#          Claude Opus 5.5, 2026-11-13
+
+name: Set up MATLAB on the routed runner
+description: >
+  Probe MATLAB on the self-hosted runner, install it on a GitHub-hosted
+  runner, or fail with the routing refusal.
+
+inputs:
+  runner:
+    description: a8 | hosted | none - needs.route.outputs.runner
+    required: true
+  reason:
+    description: needs.route.outputs.reason, printed on every path
+    required: false
+    default: ""
+  release:
+    description: MATLAB release on hosted runners (e.g. R2026a; empty = latest)
+    required: false
+    default: ""
+  products:
+    description: Space-separated extra products on hosted runners (e.g. Parallel_Computing_Toolbox)
+    required: false
+    default: ""
+  cache:
+    description: Cache the hosted MATLAB installation - true | false
+    required: false
+    default: "true"
+
+runs:
+  using: composite
+  steps:
+    - name: Refused by ci-route
+      if: inputs.runner != 'a8' && inputs.runner != 'hosted'
+      shell: bash
+      env:
+        RUNNER_CHOICE: ${{ inputs.runner }}
+        REASON: ${{ inputs.reason }}
+      run: |
+        echo "::error title=MATLAB not started::runner='${RUNNER_CHOICE}' - ${REASON:-ci-route gave no reason (did the route job run?)}"
+        exit 1
+
+    - name: Install MATLAB (GitHub-hosted, public repository)
+      if: inputs.runner == 'hosted'
+      uses: matlab-actions/setup-matlab@f9e43010f1ae678f7cfa0542fe2a4f60f7d1ad8d # v3.1.0
+      with:
+        release: ${{ inputs.release || 'latest' }}
+        products: ${{ inputs.products }}
+        cache: ${{ inputs.cache }}
+
+    - name: Verify MATLAB is callable
+      if: inputs.runner == 'a8' || inputs.runner == 'hosted'
+      uses: matlab-actions/run-command@bfa857648f4895aa98a446fe41c85e0788421ed5 # v3
+      with:
+        command: >
+          fprintf('MATLAB %s on %s runner (%s)\n', version, '${{ inputs.runner }}', computer);

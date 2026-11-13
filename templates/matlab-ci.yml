@@ -1,0 +1,85 @@
+# Template CI for a MATLAB toolbox of the astrobayer organisation.
+#
+# COPY TO  .github/workflows/ci.yml  in a NEW repository, then replace the
+# three <...> placeholders. Existing repositories keep their own files and
+# adopt only the `route` job and the matlab-setup step (docs/CI_GUIDE.md §5).
+#
+# WHAT IT ENCODES (docs/CI_GUIDE.md is the authority)
+#   - cheapest job first: `audit` needs no MATLAB and no licence
+#   - `route` decides A8 / hosted / refused; it never fails (see ci-route)
+#   - `matlab` takes its runner from route and is the required context
+#   - push on main + pull_request only: one run per commit, never two
+#   - one run per ref; a superseded run is cancelled, not queued on A8
+#   - no secrets, no pull_request_target, read-only token
+#
+# Required contexts for the ruleset on main: audit, route, matlab
+#
+# Created: 2026-11-13
+# Author:  Developed by Matthias Weigelt with the help of Anthropic
+#          Claude Opus 5.5, 2026-11-13
+
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: "auto | a8 | hosted (narrows the routing, never widens it)"
+        required: false
+        default: auto
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: astrobayer/ci-actions/matlab-audit@v1.4.0
+        with:
+          config: <.github/matlab-audit.json>
+
+  route:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      runner: ${{ steps.route.outputs.runner }}
+      runs-on: ${{ steps.route.outputs.runs-on }}
+      reason: ${{ steps.route.outputs.reason }}
+    steps:
+      - id: route
+        uses: astrobayer/ci-actions/ci-route@v1.4.0
+        with:
+          policy: ${{ vars.CI_MATLAB_RUNNER }}
+          request: ${{ inputs.runner }}
+
+  matlab:
+    needs: [audit, route]
+    runs-on: ${{ fromJSON(needs.route.outputs.runs-on) }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: astrobayer/ci-actions/matlab-setup@v1.4.0
+        timeout-minutes: 15
+        with:
+          runner: ${{ needs.route.outputs.runner }}
+          reason: ${{ needs.route.outputs.reason }}
+          products: ${{ vars.CI_MATLAB_PRODUCTS }}
+      - uses: matlab-actions/run-command@bfa857648f4895aa98a446fe41c85e0788421ed5 # v3
+        with:
+          command: <ciGate>
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: always()
+        with:
+          name: test-report-${{ needs.route.outputs.runner }}
+          path: <tests/report>
+          if-no-files-found: ignore
