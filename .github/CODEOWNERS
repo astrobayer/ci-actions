@@ -1,0 +1,5 @@
+# Every change to the shared CI actions needs the owner's review.
+# Every toolbox of the organisation runs these actions, so a change here is a
+# change to all of them (ci-admin docs/CI_GUIDE.md, section 9).
+*           @matweigelt
+/.github/   @matweigelt
