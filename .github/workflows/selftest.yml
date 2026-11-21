@@ -71,7 +71,7 @@ jobs:
       # every case CI_GUIDE A.6 names; actionlint checks both files.
       - name: Shared workflows - lint and fault injection
         run: |
-          python3 -m pip install --quiet pyyaml actionlint-py==1.7.7.23
+          python3 -m pip install --quiet pyyaml actionlint-py==1.7.12.25
           actionlint .github/workflows/matlab-local.yml .github/workflows/matlab-hosted.yml
           python3 selftest/workflows.py --verbose
 
