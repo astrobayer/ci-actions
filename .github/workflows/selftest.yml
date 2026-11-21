@@ -66,6 +66,15 @@ jobs:
       - name: Fault injection - every check fires on its planted defect
         run: python3 selftest/run.py --verbose
 
+      # The shared workflows (matlab-local, matlab-hosted): the gate, the path
+      # filter and the label builder run from the workflow file itself against
+      # every case CI_GUIDE A.6 names; actionlint checks both files.
+      - name: Shared workflows - lint and fault injection
+        run: |
+          python3 -m pip install --quiet pyyaml actionlint-py==1.7.7.23
+          actionlint .github/workflows/matlab-local.yml .github/workflows/matlab-hosted.yml
+          python3 selftest/workflows.py --verbose
+
       # The first time either action file is loaded by a runner. A schema the
       # runner refuses fails here, in this repository, instead of in the first
       # consumer that adopts it.

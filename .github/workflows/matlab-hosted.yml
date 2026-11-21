@@ -1,0 +1,199 @@
+# Shared workflow: the MATLAB suite on GitHub's hosted runners, for PUBLIC
+# repositories (MathWorks licenses MATLAB there at no cost; a private
+# repository would need a batch licensing token, CI_GUIDE D-08). No data
+# pool, no self-hosted runner, no gate: fork pull requests run here after
+# the owner's "Approve and run".
+#
+# CALLED AS
+#   hosted:
+#     uses: astrobayer/ci-actions/.github/workflows/matlab-hosted.yml@<tag>
+#     with:
+#       shards: |                                  # JSON array; one job per shard and OS
+#         [{"name": "suite", "command": "addpath('ci'); runCI('Exit', true);"}]
+#   The required checks are then "hosted / MATLAB (<os>, <shard name>)".
+#
+# SPLITTING (D-17): a suite over 10 minutes becomes several shards, each a
+# command that runs part of it (e.g. by test class); they run in parallel.
+#
+# A newer push cancels the hosted jobs of the older one (job-level
+# concurrency, so the caller's local job is not cancelled with them).
+#
+# Created: 2026-11-21
+# Author:  Developed by Matthias Weigelt with the help of Anthropic
+#          Claude Opus 5.5, 2026-11-21
+
+name: matlab-hosted
+
+on:
+  workflow_call:
+    inputs:
+      shards:
+        description: 'JSON array of {"name", "command"}; one job per shard and OS'
+        type: string
+        required: true
+      os:
+        description: JSON array of runner images
+        type: string
+        default: '["ubuntu-latest", "windows-latest"]'
+      release:
+        description: MATLAB release
+        type: string
+        default: R2026a
+      products:
+        description: Space-separated extra products (e.g. Parallel_Computing_Toolbox)
+        type: string
+        default: ""
+      path:
+        description: Folder to check the repository out into (empty = the workspace)
+        type: string
+        default: ""
+      siblings:
+        description: 'JSON array of up to 8 {"repository","ref","path"} checked out beside it'
+        type: string
+        default: "[]"
+      log-file:
+        description: A file printed into the job log at the end
+        type: string
+        default: ""
+      artifacts:
+        description: Newline-separated paths uploaded per job
+        type: string
+        default: ""
+      timeout-minutes:
+        type: number
+        default: 15
+    secrets:
+      READ_TOKEN:
+        description: Contents-read token for private siblings (empty = GITHUB_TOKEN)
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  matlab:
+    name: MATLAB (${{ matrix.os }}, ${{ matrix.shard.name }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(inputs.os) }}
+        shard: ${{ fromJSON(inputs.shards) }}
+    concurrency:
+      group: hosted-${{ github.repository }}-${{ github.head_ref || github.ref }}-${{ matrix.os }}-${{ matrix.shard.name }}
+      cancel-in-progress: true
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          path: ${{ inputs.path }}
+          persist-credentials: false
+
+      - name: Sibling 1
+        if: fromJSON(inputs.siblings)[0] != null
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          repository: ${{ fromJSON(inputs.siblings)[0].repository }}
+          ref: ${{ fromJSON(inputs.siblings)[0].ref }}
+          path: ${{ fromJSON(inputs.siblings)[0].path }}
+          token: ${{ secrets.READ_TOKEN || github.token }}
+          persist-credentials: false
+
+      - name: Sibling 2
+        if: fromJSON(inputs.siblings)[1] != null
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          repository: ${{ fromJSON(inputs.siblings)[1].repository }}
+          ref: ${{ fromJSON(inputs.siblings)[1].ref }}
+          path: ${{ fromJSON(inputs.siblings)[1].path }}
+          token: ${{ secrets.READ_TOKEN || github.token }}
+          persist-credentials: false
+
+      - name: Sibling 3
+        if: fromJSON(inputs.siblings)[2] != null
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          repository: ${{ fromJSON(inputs.siblings)[2].repository }}
+          ref: ${{ fromJSON(inputs.siblings)[2].ref }}
+          path: ${{ fromJSON(inputs.siblings)[2].path }}
+          token: ${{ secrets.READ_TOKEN || github.token }}
+          persist-credentials: false
+
+      - name: Sibling 4
+        if: fromJSON(inputs.siblings)[3] != null
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          repository: ${{ fromJSON(inputs.siblings)[3].repository }}
+          ref: ${{ fromJSON(inputs.siblings)[3].ref }}
+          path: ${{ fromJSON(inputs.siblings)[3].path }}
+          token: ${{ secrets.READ_TOKEN || github.token }}
+          persist-credentials: false
+
+      - name: Sibling 5
+        if: fromJSON(inputs.siblings)[4] != null
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          repository: ${{ fromJSON(inputs.siblings)[4].repository }}
+          ref: ${{ fromJSON(inputs.siblings)[4].ref }}
+          path: ${{ fromJSON(inputs.siblings)[4].path }}
+          token: ${{ secrets.READ_TOKEN || github.token }}
+          persist-credentials: false
+
+      - name: Sibling 6
+        if: fromJSON(inputs.siblings)[5] != null
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          repository: ${{ fromJSON(inputs.siblings)[5].repository }}
+          ref: ${{ fromJSON(inputs.siblings)[5].ref }}
+          path: ${{ fromJSON(inputs.siblings)[5].path }}
+          token: ${{ secrets.READ_TOKEN || github.token }}
+          persist-credentials: false
+
+      - name: Sibling 7
+        if: fromJSON(inputs.siblings)[6] != null
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          repository: ${{ fromJSON(inputs.siblings)[6].repository }}
+          ref: ${{ fromJSON(inputs.siblings)[6].ref }}
+          path: ${{ fromJSON(inputs.siblings)[6].path }}
+          token: ${{ secrets.READ_TOKEN || github.token }}
+          persist-credentials: false
+
+      - name: Sibling 8
+        if: fromJSON(inputs.siblings)[7] != null
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          repository: ${{ fromJSON(inputs.siblings)[7].repository }}
+          ref: ${{ fromJSON(inputs.siblings)[7].ref }}
+          path: ${{ fromJSON(inputs.siblings)[7].path }}
+          token: ${{ secrets.READ_TOKEN || github.token }}
+          persist-credentials: false
+
+      - name: Install MATLAB
+        uses: matlab-actions/setup-matlab@f9e43010f1ae678f7cfa0542fe2a4f60f7d1ad8d # v3.1.0
+        with:
+          release: ${{ inputs.release }}
+          products: ${{ inputs.products }}
+          cache: true
+
+      - name: Run
+        uses: matlab-actions/run-command@bfa857648f4895aa98a446fe41c85e0788421ed5 # v3
+        env:
+          CI_RUNNER_KIND: hosted
+        with:
+          command: ${{ matrix.shard.command }}
+
+      - name: Print the log file
+        if: always() && inputs.log-file != ''
+        shell: bash
+        env:
+          LOG: ${{ inputs.log-file }}
+        run: |
+          if [ -f "$LOG" ]; then echo "===== BEGIN $LOG ====="; cat "$LOG"; echo "===== END $LOG ====="; else echo "no $LOG"; fi
+
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: always() && inputs.artifacts != ''
+        with:
+          name: hosted-${{ matrix.os }}-${{ matrix.shard.name }}
+          path: ${{ inputs.artifacts }}
+          if-no-files-found: ignore

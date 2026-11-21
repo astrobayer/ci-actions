@@ -1,0 +1,327 @@
+# Shared workflow: the MATLAB job on the organisation's local machines
+# (A8, later A9), behind a gate. The ONLY workflow the runner group admits
+# (docs/CI_GUIDE.md in ci-admin, A.5/A.6 and B.4.3).
+#
+# CALLED AS
+#   local:
+#     needs: [hosted]                       # public repositories: after the hosted checks
+#     uses: astrobayer/ci-actions/.github/workflows/matlab-local.yml@<tag>
+#     with:
+#       command: addpath('ci'); runCI('Exit', true);
+#       paths: |                            # pull requests run only when one of these changed;
+#         +gracefoReading/**                #   empty = always
+#       labels: '["bigmem"]'                # extra runner labels: bigmem | speed | pool-writer | a8
+#     secrets:
+#       READ_TOKEN: ${{ secrets.REFERENCE_READ_TOKEN }}   # only for private siblings
+#   The caller grants at least:  permissions: { contents: read, pull-requests: read }
+#
+# THE GATE (job `gate`, GitHub-hosted, runs no repository code)
+#   Starts the local job only for
+#     - a pull request from a branch of the SAME repository, pushed AND
+#       started by the owner;
+#     - a manual run (workflow_dispatch) started by the owner;
+#     - the schedule, on the default branch.
+#   Anything else is SKIPPED before a runner is assigned; a skipped job
+#   reports success to a required check (CI_GUIDE D-18). The owner's login
+#   is written here, never taken from an input: a caller cannot widen it.
+#   `dispatch-only: true` restricts a job to manual runs (pool-writing data
+#   jobs).
+#
+# THE PATH FILTER (pull requests only)
+#   With `paths` set, a pull request runs the local job only when a changed
+#   file matches one pattern (fnmatch; `*` also crosses `/`). Manual and
+#   scheduled runs always run (D-06).
+#
+# THE LOCAL JOB
+#   Reads the repository only; holds no writing token (A.6 lock 3). A
+#   running job is never cancelled by a newer push (a killed MATLAB skips
+#   its cleanup); a newer push replaces a WAITING one (the concurrency
+#   group keeps only the latest pending run).
+#
+# Created: 2026-11-21
+# Author:  Developed by Matthias Weigelt with the help of Anthropic
+#          Claude Opus 5.5, 2026-11-21
+
+name: matlab-local
+
+on:
+  workflow_call:
+    inputs:
+      command:
+        description: MATLAB command run in the checked-out repository (its CI entry point)
+        type: string
+        required: true
+      paths:
+        description: Newline-separated patterns; a pull request runs only if a changed file matches one. Empty = always.
+        type: string
+        default: ""
+      labels:
+        description: 'JSON array of extra runner labels: bigmem, speed, pool-writer, a8'
+        type: string
+        default: "[]"
+      dispatch-only:
+        description: Run on manual starts only (data jobs that write the pool)
+        type: boolean
+        default: false
+      ref:
+        description: Ref to test on a manual run (empty = the event's ref)
+        type: string
+        default: ""
+      path:
+        description: Folder to check the repository out into (empty = the workspace)
+        type: string
+        default: ""
+      siblings:
+        description: 'JSON array of up to 8 {"repository","ref","path"} checked out beside it'
+        type: string
+        default: "[]"
+      log-file:
+        description: A file printed into the job log at the end (e.g. tests/last_run.txt)
+        type: string
+        default: ""
+      artifacts:
+        description: Newline-separated paths uploaded as the artifact
+        type: string
+        default: ""
+      artifact-name:
+        type: string
+        default: local-results
+      timeout-minutes:
+        type: number
+        default: 60
+    secrets:
+      READ_TOKEN:
+        description: Contents-read token for private siblings (empty = GITHUB_TOKEN)
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  gate:
+    name: gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      run: ${{ steps.filter.outputs.run || steps.decide.outputs.run }}
+      runs-on: ${{ steps.labels.outputs.runs-on }}
+    steps:
+      # Event fields arrive through env, never interpolated into the script:
+      # a branch name is chosen by whoever pushed it.
+      - name: Decide
+        id: decide
+        env:
+          OWNER: matweigelt
+          EVENT: ${{ github.event_name }}
+          ACTOR: ${{ github.actor }}
+          TRIGGER: ${{ github.triggering_actor }}
+          REPO: ${{ github.repository }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          REF: ${{ github.ref }}
+          DEFAULT_REF: refs/heads/${{ github.event.repository.default_branch }}
+          DISPATCH_ONLY: ${{ inputs.dispatch-only }}
+        run: |
+          run=false; why=""
+          case "$EVENT" in
+            workflow_dispatch)
+              if [ "$TRIGGER" = "$OWNER" ]; then run=true; else why="started by $TRIGGER, not $OWNER"; fi ;;
+            pull_request)
+              if [ "$DISPATCH_ONLY" = true ]; then why="manual runs only"
+              elif [ "$HEAD_REPO" != "$REPO" ]; then why="branch from $HEAD_REPO (a fork)"
+              elif [ "$ACTOR" != "$OWNER" ]; then why="pushed by $ACTOR"
+              elif [ "$TRIGGER" != "$OWNER" ]; then why="started by $TRIGGER"
+              else run=true; fi ;;
+            schedule)
+              if [ "$DISPATCH_ONLY" = true ]; then why="manual runs only"
+              elif [ "$REF" = "$DEFAULT_REF" ]; then run=true
+              else why="schedule on $REF, not the default branch"; fi ;;
+            *) why="event $EVENT is not admitted" ;;
+          esac
+          if [ "$run" = true ]; then echo "RUN  $EVENT by $TRIGGER"; else echo "SKIP $why"; fi
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+
+      - name: Changed files
+        if: steps.decide.outputs.run == 'true' && github.event_name == 'pull_request' && inputs.paths != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/pulls/$PR/files" --paginate --jq '.[].filename' > "$RUNNER_TEMP/changed.txt"
+          wc -l < "$RUNNER_TEMP/changed.txt"
+
+      - name: Filter
+        id: filter
+        if: steps.decide.outputs.run == 'true' && github.event_name == 'pull_request' && inputs.paths != ''
+        env:
+          PATTERNS: ${{ inputs.paths }}
+          CHANGED: ${{ runner.temp }}/changed.txt
+        run: |
+          python3 - <<'PY'
+          import fnmatch, os
+          pats = [p.strip() for p in os.environ["PATTERNS"].splitlines() if p.strip()]
+          files = [f.strip() for f in open(os.environ["CHANGED"]) if f.strip()]
+          hits = [f for f in files if any(fnmatch.fnmatchcase(f, p) for p in pats)]
+          run = "true" if hits else "false"
+          print(("RUN  " + ", ".join(hits[:10])) if hits else "SKIP no changed file matches the pool-relevant paths")
+          with open(os.environ["GITHUB_OUTPUT"], "a") as fh:
+              fh.write(f"run={run}\n")
+          PY
+
+      - name: Labels
+        id: labels
+        env:
+          LABELS: ${{ inputs.labels }}
+        run: |
+          python3 - <<'PY'
+          import json, os
+          allowed = {"bigmem", "speed", "pool-writer", "a8"}
+          extra = json.loads(os.environ["LABELS"] or "[]")
+          bad = [l for l in extra if l not in allowed]
+          if not isinstance(extra, list) or bad:
+              raise SystemExit(f"::error::labels {bad or extra} not allowed; allowed: {sorted(allowed)}")
+          runs_on = json.dumps(["self-hosted", "local"] + extra)
+          print("runs-on", runs_on)
+          with open(os.environ["GITHUB_OUTPUT"], "a") as fh:
+              fh.write(f"runs-on={runs_on}\n")
+          PY
+
+  matlab:
+    name: MATLAB local
+    needs: gate
+    if: needs.gate.outputs.run == 'true'
+    runs-on: ${{ fromJSON(needs.gate.outputs.runs-on) }}
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    concurrency:
+      group: local-${{ github.repository }}-${{ github.head_ref || github.ref }}-${{ inputs.artifact-name }}
+      cancel-in-progress: false
+    steps:
+      - name: What is under test
+        shell: powershell
+        env:
+          EVENT: ${{ github.event_name }}
+          POOL: ${{ vars.READING_DATA_POOL }}
+        run: |
+          Write-Output "event   : $env:EVENT"
+          Write-Output "runner  : $env:RUNNER_NAME"
+          Write-Output "started : $env:GITHUB_TRIGGERING_ACTOR"
+          if ($env:POOL) { Write-Output "pool    : $env:POOL (exists: $(Test-Path $env:POOL))" } else { Write-Output "pool    : READING_DATA_POOL not shared with this repository" }
+
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ inputs.ref }}
+          path: ${{ inputs.path }}
+          persist-credentials: false
+
+      # Eight fixed slots: a reusable workflow cannot loop over actions.
+      - name: Sibling 1
+        if: fromJSON(inputs.siblings)[0] != null
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          repository: ${{ fromJSON(inputs.siblings)[0].repository }}
+          ref: ${{ fromJSON(inputs.siblings)[0].ref }}
+          path: ${{ fromJSON(inputs.siblings)[0].path }}
+          token: ${{ secrets.READ_TOKEN || github.token }}
+          persist-credentials: false
+
+      - name: Sibling 2
+        if: fromJSON(inputs.siblings)[1] != null
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          repository: ${{ fromJSON(inputs.siblings)[1].repository }}
+          ref: ${{ fromJSON(inputs.siblings)[1].ref }}
+          path: ${{ fromJSON(inputs.siblings)[1].path }}
+          token: ${{ secrets.READ_TOKEN || github.token }}
+          persist-credentials: false
+
+      - name: Sibling 3
+        if: fromJSON(inputs.siblings)[2] != null
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          repository: ${{ fromJSON(inputs.siblings)[2].repository }}
+          ref: ${{ fromJSON(inputs.siblings)[2].ref }}
+          path: ${{ fromJSON(inputs.siblings)[2].path }}
+          token: ${{ secrets.READ_TOKEN || github.token }}
+          persist-credentials: false
+
+      - name: Sibling 4
+        if: fromJSON(inputs.siblings)[3] != null
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          repository: ${{ fromJSON(inputs.siblings)[3].repository }}
+          ref: ${{ fromJSON(inputs.siblings)[3].ref }}
+          path: ${{ fromJSON(inputs.siblings)[3].path }}
+          token: ${{ secrets.READ_TOKEN || github.token }}
+          persist-credentials: false
+
+      - name: Sibling 5
+        if: fromJSON(inputs.siblings)[4] != null
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          repository: ${{ fromJSON(inputs.siblings)[4].repository }}
+          ref: ${{ fromJSON(inputs.siblings)[4].ref }}
+          path: ${{ fromJSON(inputs.siblings)[4].path }}
+          token: ${{ secrets.READ_TOKEN || github.token }}
+          persist-credentials: false
+
+      - name: Sibling 6
+        if: fromJSON(inputs.siblings)[5] != null
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          repository: ${{ fromJSON(inputs.siblings)[5].repository }}
+          ref: ${{ fromJSON(inputs.siblings)[5].ref }}
+          path: ${{ fromJSON(inputs.siblings)[5].path }}
+          token: ${{ secrets.READ_TOKEN || github.token }}
+          persist-credentials: false
+
+      - name: Sibling 7
+        if: fromJSON(inputs.siblings)[6] != null
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          repository: ${{ fromJSON(inputs.siblings)[6].repository }}
+          ref: ${{ fromJSON(inputs.siblings)[6].ref }}
+          path: ${{ fromJSON(inputs.siblings)[6].path }}
+          token: ${{ secrets.READ_TOKEN || github.token }}
+          persist-credentials: false
+
+      - name: Sibling 8
+        if: fromJSON(inputs.siblings)[7] != null
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          repository: ${{ fromJSON(inputs.siblings)[7].repository }}
+          ref: ${{ fromJSON(inputs.siblings)[7].ref }}
+          path: ${{ fromJSON(inputs.siblings)[7].path }}
+          token: ${{ secrets.READ_TOKEN || github.token }}
+          persist-credentials: false
+
+      - name: MATLAB is callable
+        uses: matlab-actions/run-command@bfa857648f4895aa98a446fe41c85e0788421ed5 # v3
+        with:
+          command: fprintf('MATLAB %s on %s\n', version, getenv('RUNNER_NAME'));
+
+      - name: Run
+        uses: matlab-actions/run-command@bfa857648f4895aa98a446fe41c85e0788421ed5 # v3
+        env:
+          READING_DATA_POOL: ${{ vars.READING_DATA_POOL }}
+          CI_RUNNER_KIND: local
+        with:
+          command: ${{ inputs.command }}
+
+      - name: Print the log file
+        if: always() && inputs.log-file != ''
+        shell: powershell
+        env:
+          LOG: ${{ inputs.log-file }}
+        run: |
+          if (Test-Path $env:LOG) {
+            Write-Output "===== BEGIN $env:LOG ====="; Get-Content $env:LOG; Write-Output "===== END $env:LOG ====="
+          } else { Write-Output "no $env:LOG" }
+
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: always() && inputs.artifacts != ''
+        with:
+          name: ${{ inputs.artifact-name }}
+          path: ${{ inputs.artifacts }}
+          if-no-files-found: ignore
