@@ -21,7 +21,7 @@ Composite GitHub Actions shared by the MATLAB toolboxes of the
 
 Called with `uses: astrobayer/ci-actions/.github/workflows/<file>@<tag>`;
 each file's header shows a complete call. The concept behind them is the
-organisation's CI guide (private, `ci-admin/docs/CI_GUIDE.md`, part A).
+organisation's CI guide (kept privately, part A).
 
 ## Using an action
 

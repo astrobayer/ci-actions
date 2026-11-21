@@ -1,6 +1,6 @@
 # Shared workflow: the MATLAB job on the organisation's local machines
 # (A8, later A9), behind a gate. The ONLY workflow the runner group admits
-# (docs/CI_GUIDE.md in ci-admin, A.5/A.6 and B.4.3).
+# (the organisation's CI guide, A.5/A.6 and B.4.3).
 #
 # CALLED AS
 #   local:
