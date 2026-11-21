@@ -12,6 +12,17 @@ Composite GitHub Actions shared by the MATLAB toolboxes of the
 | `matlab-docs` | Generates HTML reference pages from help blocks and detects drift. |
 | `matlab-release` | Creates the annotated tag and GitHub release for a merged pull request. |
 
+## Shared workflows
+
+| Workflow | Purpose |
+|---|---|
+| `.github/workflows/matlab-hosted.yml` | The MATLAB suite on GitHub's hosted runners (Ubuntu and Windows), split into parallel shards; public repositories only. |
+| `.github/workflows/matlab-local.yml` | The MATLAB job on the organisation's local machines, behind a gate: only the owner's own branches, the owner's manual runs and the schedule reach them; a path filter for pull requests; extra labels `bigmem`, `speed`, `pool-writer`. The only workflow the runner group admits. |
+
+Called with `uses: astrobayer/ci-actions/.github/workflows/<file>@<tag>`;
+each file's header shows a complete call. The concept behind them is the
+organisation's CI guide (kept privately, part A).
+
 ## Using an action
 
 Pin an **immutable tag**, never a branch or a moving tag:
