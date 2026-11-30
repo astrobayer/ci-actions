@@ -38,6 +38,12 @@
 #   its cleanup); a newer push replaces a WAITING one (the concurrency
 #   group keeps only the latest pending run).
 #
+# THE DATA POOL
+#   The command sees the pool root in DATAPOOL, from the organisation
+#   variable of that name (named READING_DATA_POOL until 2026-11-30).
+#   READING_DATA_POOL carries the same value for callers that still read
+#   the old name; it goes at the next major release.
+#
 # Created: 2026-11-21
 # Author:  Developed by Matthias Weigelt with the help of Anthropic
 #          Claude Opus 5.5, 2026-11-21
@@ -202,12 +208,12 @@ jobs:
         shell: powershell
         env:
           EVENT: ${{ github.event_name }}
-          POOL: ${{ vars.READING_DATA_POOL }}
+          POOL: ${{ vars.DATAPOOL }}
         run: |
           Write-Output "event   : $env:EVENT"
           Write-Output "runner  : $env:RUNNER_NAME"
           Write-Output "started : $env:GITHUB_TRIGGERING_ACTOR"
-          if ($env:POOL) { Write-Output "pool    : $env:POOL (exists: $(Test-Path $env:POOL))" } else { Write-Output "pool    : READING_DATA_POOL not shared with this repository" }
+          if ($env:POOL) { Write-Output "pool    : $env:POOL (exists: $(Test-Path $env:POOL))" } else { Write-Output "pool    : the organisation variable DATAPOOL is not shared with this repository" }
 
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -304,7 +310,8 @@ jobs:
       - name: Run
         uses: matlab-actions/run-command@bfa857648f4895aa98a446fe41c85e0788421ed5 # v3
         env:
-          READING_DATA_POOL: ${{ vars.READING_DATA_POOL }}
+          DATAPOOL: ${{ vars.DATAPOOL }}
+          READING_DATA_POOL: ${{ vars.DATAPOOL }}   # the old name, same value (THE DATA POOL above)
           CI_RUNNER_KIND: local
         with:
           command: ${{ inputs.command }}
