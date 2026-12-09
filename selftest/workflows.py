@@ -282,6 +282,11 @@ def main() -> int:
     check("a running local job is never cancelled",
           mjob["concurrency"]["cancel-in-progress"] is False, str(mjob["concurrency"]))
     check("the local job needs nothing (no hosted job before it)", "needs" not in mjob, str(mjob.get("needs")))
+    rco = mjob["steps"][[s.get("uses", "").startswith("actions/checkout") for s in mjob["steps"]].index(True)]
+    check("the repository checkout takes fetch-depth from the input, default 1",
+          rco["with"].get("fetch-depth") == "${{ inputs.fetch-depth }}"
+          and (local.get(True) or local.get("on"))["workflow_call"]["inputs"]["fetch-depth"]["default"] == 1,
+          str(rco["with"]))
     check("the pool's old name is gone", "READING_DATA_POOL:" not in open(os.path.join(WF, "matlab-local.yml")).read(), "")
     for name, wf in (("matlab-local", local), ("matlab-hosted", hosted)):
         on = wf.get(True) or wf.get("on")

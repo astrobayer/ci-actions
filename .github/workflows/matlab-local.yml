@@ -30,7 +30,9 @@
 #   Until v1.6.0 this decision was a separate job `gate` on a GitHub-hosted
 #   runner: one billed minute per call, for a check GitHub can evaluate
 #   itself (v2.0.0, 2026-12-09). v2.0.1: the static checks find Git's bash
-#   themselves; the runner's PATH holds none.
+#   themselves; the runner's PATH holds none. v2.1.0: input fetch-depth, for
+#   static checks that compare against tags or the base branch (the checkout
+#   holds no credentials, so the script cannot fetch them itself).
 #
 # THE LOCAL JOB
 #   Reads the repository only; holds no writing token (A.6 lock 3). A
@@ -61,6 +63,10 @@ on:
         description: Bash run in the repository folder before MATLAB (static gates); empty = none
         type: string
         default: ""
+      fetch-depth:
+        description: 'History of the repository checkout: 1 = the commit only (default), 0 = all history and tags (a version check against tags and the base)'
+        type: number
+        default: 1
       label:
         description: 'One extra runner label: bigmem, speed, pool-writer, a8 (empty = none)'
         type: string
@@ -148,6 +154,7 @@ jobs:
         with:
           ref: ${{ inputs.ref }}
           path: ${{ inputs.path }}
+          fetch-depth: ${{ inputs.fetch-depth }}
           persist-credentials: false
 
       # Eight fixed slots: a reusable workflow cannot loop over actions.
