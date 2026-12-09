@@ -244,6 +244,13 @@ jobs:
       # step finds Git's bash next to git, which the checkout already used.
       # python3 resolves to the launcher where the Windows Store alias
       # stands in for it.
+      # THE SCRIPT GOES TO BASH AS A FILE, never as a command-line argument
+      # (v2.1.1). v2.0.1 and v2.1.0 ran `bash -c` with "$SCRIPT" inside the
+      # argument; Windows PowerShell 5.1 strips the embedded double quotes
+      # when it passes an argument to a native program, so bash expanded
+      # $SCRIPT unquoted and ran only its first word - every static check
+      # was silently skipped while the step stayed green. The last line the
+      # file prints is the proof that the whole script ran.
       - name: Static checks
         if: inputs.script != ''
         shell: powershell
@@ -252,10 +259,10 @@ jobs:
           DATAPOOL: ${{ vars.DATAPOOL }}
           CI_RUNNER_KIND: local
           SCRIPT: ${{ inputs.script }}
-          STATIC_RUNNER: |
+          STATIC_PRELUDE: |
+            set -eo pipefail
             if ! python3 --version >/dev/null 2>&1; then python3() { py -3 "$@"; }; export -f python3; fi
             python3 --version
-            bash -eo pipefail -c "$SCRIPT"
         run: |
           $git = (Get-Command git -ErrorAction Stop).Source
           $bash = $null
@@ -269,7 +276,11 @@ jobs:
           }
           if (-not $bash) { Write-Output "::error::Git Bash not found near $git"; exit 1 }
           Write-Output "bash: $bash"
-          & $bash -c $env:STATIC_RUNNER
+          $file = Join-Path $env:RUNNER_TEMP 'ci-static-checks.sh'
+          $text = $env:STATIC_PRELUDE + "`n" + $env:SCRIPT + "`n" + 'echo "static checks: the script ran to its end"' + "`n"
+          [System.IO.File]::WriteAllText($file, $text.Replace("`r`n", "`n"))
+          Write-Output ("static checks: " + ($env:SCRIPT -split "`n").Count + " line(s) in " + $file)
+          & $bash $file.Replace('\', '/')
           exit $LASTEXITCODE
 
       - name: MATLAB is callable
