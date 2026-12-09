@@ -258,14 +258,18 @@ def main() -> int:
     # --- 3. the static checks ---------------------------------------------
     st = step(mjob, "Static checks")
     check("static checks run only when a script is given", st.get("if") == "inputs.script != ''", str(st.get("if")))
-    check("static checks stop at the first failing line", "bash -eo pipefail" in st["run"], st["run"])
-    check("the script reaches bash through env, never interpolated", "${{" not in st["run"], st["run"])
+    body = st["env"]["STATIC_RUNNER"]
+    check("static checks stop at the first failing line", "bash -eo pipefail" in body, body)
+    check("the script reaches bash through env, never interpolated",
+          "${{" not in st["run"] and "${{" not in body, st["run"])
+    check("static checks find Git's bash, not the PATH's",
+          "Get-Command git" in st["run"] and "bin\\bash.exe" in st["run"] and "exit $LASTEXITCODE" in st["run"], st["run"])
     with tempfile.TemporaryDirectory() as tmp:
         for label, script, want in (("a passing script passes", "true\necho ok", 0),
                                     ("a failing middle line fails", "true\nfalse\necho after", 1),
                                     ("a failing pipe fails", "false | cat", 1)):
             env = dict(os.environ, SCRIPT=script)
-            body = st["run"].replace("python3 --version\n", "")
+            body = st["env"]["STATIC_RUNNER"].replace("python3 --version\n", "")
             proc = subprocess.run(["bash", "-e", "-c", body], env=env, capture_output=True, text=True, cwd=tmp)
             check(f"static checks: {label}", (proc.returncode == 0) == (want == 0), f"exit {proc.returncode}: {proc.stderr[-200:]}")
 
