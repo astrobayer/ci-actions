@@ -29,7 +29,8 @@
 #   `dispatch-only: true` restricts a job to manual runs.
 #   Until v1.6.0 this decision was a separate job `gate` on a GitHub-hosted
 #   runner: one billed minute per call, for a check GitHub can evaluate
-#   itself (v2.0.0, 2026-12-09).
+#   itself (v2.0.0, 2026-12-09). v2.0.1: the static checks find Git's bash
+#   themselves; the runner's PATH holds none.
 #
 # THE LOCAL JOB
 #   Reads the repository only; holds no writing token (A.6 lock 3). A
@@ -230,21 +231,39 @@ jobs:
           token: ${{ secrets.READ_TOKEN || github.token }}
           persist-credentials: false
 
-      # Static gates on the runner (Git Bash; -e: the first failing line
-      # fails the job). python3 resolves to the launcher where the Windows
-      # Store alias stands in for it.
+      # Static gates on the runner, in Git Bash (-e: the first failing line
+      # fails the job). The runner's service account has no bash on its
+      # PATH (v2.0.0 failed there with "bash: command not found"), so the
+      # step finds Git's bash next to git, which the checkout already used.
+      # python3 resolves to the launcher where the Windows Store alias
+      # stands in for it.
       - name: Static checks
         if: inputs.script != ''
-        shell: bash
+        shell: powershell
         working-directory: ${{ inputs.path || '.' }}
         env:
           DATAPOOL: ${{ vars.DATAPOOL }}
           CI_RUNNER_KIND: local
           SCRIPT: ${{ inputs.script }}
+          STATIC_RUNNER: |
+            if ! python3 --version >/dev/null 2>&1; then python3() { py -3 "$@"; }; export -f python3; fi
+            python3 --version
+            bash -eo pipefail -c "$SCRIPT"
         run: |
-          if ! python3 --version >/dev/null 2>&1; then python3() { py -3 "$@"; }; export -f python3; fi
-          python3 --version
-          bash -eo pipefail -c "$SCRIPT"
+          $git = (Get-Command git -ErrorAction Stop).Source
+          $bash = $null
+          $dir = Split-Path $git
+          for ($i = 0; $i -lt 4 -and -not $bash; $i++) {
+            foreach ($c in @('bin\bash.exe', 'usr\bin\bash.exe')) {
+              $p = Join-Path $dir $c
+              if (Test-Path $p) { $bash = $p; break }
+            }
+            $dir = Split-Path $dir
+          }
+          if (-not $bash) { Write-Output "::error::Git Bash not found near $git"; exit 1 }
+          Write-Output "bash: $bash"
+          & $bash -c $env:STATIC_RUNNER
+          exit $LASTEXITCODE
 
       - name: MATLAB is callable
         uses: matlab-actions/run-command@bfa857648f4895aa98a446fe41c85e0788421ed5 # v3
