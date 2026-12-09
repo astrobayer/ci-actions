@@ -269,6 +269,10 @@ def main() -> int:
     # first word. The script must reach bash as a file.
     check("the script reaches bash as a file, never on its command line",
           "& $bash -c" not in st["run"] and "WriteAllText" in st["run"] and "& $bash $file" in st["run"], st["run"])
+    check("git in the script trusts the checkout (a step-local global config)",
+          "$env:GIT_CONFIG_GLOBAL = $cfg" in st["run"] and "directory = " in st["run"]
+          and "GITHUB_WORKSPACE" in st["run"] and st["run"].index("GIT_CONFIG_GLOBAL") < st["run"].index("& $bash $file"),
+          st["run"])
     with tempfile.TemporaryDirectory() as tmp:
         for label, script, want, marker in (
                 ("a passing script passes and runs to its end", "true\necho ok", 0, True),

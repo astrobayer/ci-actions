@@ -276,6 +276,17 @@ jobs:
           }
           if (-not $bash) { Write-Output "::error::Git Bash not found near $git"; exit 1 }
           Write-Output "bash: $bash"
+          # GIT IN THE SCRIPT TRUSTS THE CHECKOUT (v2.1.2). actions/checkout marks
+          # the workspace safe in a temporary global config that is gone after
+          # its step, and the runner account does not own _work on A8, so any
+          # git call of the script died with "dubious ownership" (exit 128).
+          # safe.directory is read only from global or system config: a global
+          # config file for this step, which includes the account's own.
+          $ws = $env:GITHUB_WORKSPACE.Replace('\', '/')
+          $cfg = Join-Path $env:RUNNER_TEMP 'ci-static-gitconfig'
+          $cfgText = "[include]`n`tpath = " + $HOME.Replace('\', '/') + "/.gitconfig`n[safe]`n`tdirectory = " + $ws + "`n`tdirectory = " + $ws + "/*`n"
+          [System.IO.File]::WriteAllText($cfg, $cfgText)
+          $env:GIT_CONFIG_GLOBAL = $cfg
           $file = Join-Path $env:RUNNER_TEMP 'ci-static-checks.sh'
           $text = $env:STATIC_PRELUDE + "`n" + $env:SCRIPT + "`n" + 'echo "static checks: the script ran to its end"' + "`n"
           [System.IO.File]::WriteAllText($file, $text.Replace("`r`n", "`n"))
