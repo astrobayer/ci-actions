@@ -258,20 +258,35 @@ def main() -> int:
     # --- 3. the static checks ---------------------------------------------
     st = step(mjob, "Static checks")
     check("static checks run only when a script is given", st.get("if") == "inputs.script != ''", str(st.get("if")))
-    body = st["env"]["STATIC_RUNNER"]
-    check("static checks stop at the first failing line", "bash -eo pipefail" in body, body)
+    prelude = st["env"]["STATIC_PRELUDE"]
+    check("static checks stop at the first failing line", prelude.startswith("set -eo pipefail"), prelude)
     check("the script reaches bash through env, never interpolated",
-          "${{" not in st["run"] and "${{" not in body, st["run"])
+          "${{" not in st["run"] and "${{" not in prelude, st["run"])
     check("static checks find Git's bash, not the PATH's",
           "Get-Command git" in st["run"] and "bin\\bash.exe" in st["run"] and "exit $LASTEXITCODE" in st["run"], st["run"])
+    # v2.1.1: Windows PowerShell 5.1 strips embedded double quotes from a
+    # native argument, so a script passed on bash's command line ran only its
+    # first word. The script must reach bash as a file.
+    check("the script reaches bash as a file, never on its command line",
+          "& $bash -c" not in st["run"] and "WriteAllText" in st["run"] and "& $bash $file" in st["run"], st["run"])
     with tempfile.TemporaryDirectory() as tmp:
-        for label, script, want in (("a passing script passes", "true\necho ok", 0),
-                                    ("a failing middle line fails", "true\nfalse\necho after", 1),
-                                    ("a failing pipe fails", "false | cat", 1)):
-            env = dict(os.environ, SCRIPT=script)
-            body = st["env"]["STATIC_RUNNER"].replace("python3 --version\n", "")
-            proc = subprocess.run(["bash", "-e", "-c", body], env=env, capture_output=True, text=True, cwd=tmp)
-            check(f"static checks: {label}", (proc.returncode == 0) == (want == 0), f"exit {proc.returncode}: {proc.stderr[-200:]}")
+        for label, script, want, marker in (
+                ("a passing script passes and runs to its end", "true\necho ok", 0, True),
+                ("a failing middle line fails", "true\nfalse\necho after", 1, False),
+                ("a failing pipe fails", "false | cat", 1, False),
+                ("every line of a multi-word script runs", "x=1\ntest \"$x\" = 1\necho second", 0, True),
+                ("a quoted argument stays one argument", 'set -- "a b"\ntest $# -eq 1', 0, True)):
+            # the file the step writes: prelude, script, the end marker
+            text = (prelude.replace("python3 --version\n", "") + "\n" + script + "\n"
+                    + 'echo "static checks: the script ran to its end"' + "\n")
+            f = os.path.join(tmp, "ci-static-checks.sh")
+            with open(f, "w") as fh:
+                fh.write(text)
+            proc = subprocess.run(["bash", f], capture_output=True, text=True, cwd=tmp)
+            ran = "static checks: the script ran to its end" in proc.stdout
+            check(f"static checks: {label}",
+                  (proc.returncode == 0) == (want == 0) and ran == marker,
+                  f"exit {proc.returncode}, marker {ran}: {proc.stderr[-200:]}")
 
     # --- 4. structure -----------------------------------------------------
     check("local job declares no permissions of its own (inherits contents: read)",
