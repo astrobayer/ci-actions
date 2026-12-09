@@ -17,7 +17,7 @@ Composite GitHub Actions shared by the MATLAB toolboxes of the
 | Workflow | Purpose |
 |---|---|
 | `.github/workflows/matlab-hosted.yml` | The MATLAB suite on GitHub's hosted runners (Ubuntu and Windows), split into parallel shards; public repositories only. |
-| `.github/workflows/matlab-local.yml` | The MATLAB job on the organisation's local machines, behind a gate: only the owner's own branches, the owner's manual runs and the schedule reach them; a path filter for pull requests; extra labels `bigmem`, `speed`, `pool-writer`. The only workflow the runner group admits. |
+| `.github/workflows/matlab-local.yml` | The MATLAB job on the organisation's local machines, admitted by a condition GitHub evaluates without a runner: only the owner's own branches, the owner's manual runs and the schedule reach them. Optional static gates (`script`, bash) before MATLAB in the same job; one extra label `bigmem`, `speed`, `pool-writer` or `a8`. The only workflow the runner group admits. v2.0.0 dropped the hosted `gate` job, the `paths` filter (use the caller's `on.pull_request.paths`), the `labels` list (now `label`) and the `READING_DATA_POOL` export. |
 
 Called with `uses: astrobayer/ci-actions/.github/workflows/<file>@<tag>`;
 each file's header shows a complete call. The concept behind them is the

@@ -552,6 +552,17 @@ LINT_CASES = [
      _GOOD_FLOW.replace("  pull_request:\n", "  workflow_run:\n")),
     ({"W3"}, "route outputs read without needing route",
      _GOOD_FLOW.replace("needs: [audit, route]", "needs: [audit]")),
+    (set(), "a reusable workflow admitting by triggering_actor may name self-hosted",
+     "name: shared\non:\n  workflow_call:\n    inputs: {}\njobs:\n  matlab:\n"
+     "    if: github.triggering_actor == 'matweigelt'\n"
+     "    runs-on: ${{ fromJSON('[\"self-hosted\", \"local\"]') }}\n    steps:\n      - run: echo ok\n"),
+    ({"W1"}, "the same job without its admission condition",
+     "name: shared\non:\n  workflow_call:\n    inputs: {}\njobs:\n  matlab:\n"
+     "    runs-on: ${{ fromJSON('[\"self-hosted\", \"local\"]') }}\n    steps:\n      - run: echo ok\n"),
+    ({"W1"}, "the same job in a workflow a pull request triggers",
+     "name: shared\non:\n  workflow_call:\n  pull_request:\njobs:\n  matlab:\n"
+     "    if: github.triggering_actor == 'matweigelt'\n"
+     "    runs-on: ${{ fromJSON('[\"self-hosted\", \"local\"]') }}\n    steps:\n      - run: echo ok\n"),
     (set(), "a job named 'runAllTests (self-hosted)' is not a selection",
      _GOOD_FLOW.replace("  matlab:\n", "  matlab:\n    name: runAllTests (self-hosted)\n")),
 ]

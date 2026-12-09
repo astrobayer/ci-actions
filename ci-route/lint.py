@@ -18,6 +18,9 @@ WHAT IT IS NOT
 RULES
   W1  A job selects the self-hosted runner literally (`runs-on:` or a matrix
       `os:` naming self-hosted) instead of through needs.route.outputs.
+      Exempt: a job of a reusable workflow (its only trigger workflow_call)
+      whose own `if:` admits by triggering_actor - the shape of
+      matlab-local.yml v2, where the admission is that condition.
   W2  The workflow listens to pull_request_target, issue_comment or
       workflow_run: triggers that run with the base repository's write token
       and secrets on behalf of somebody else's code.
@@ -97,10 +100,16 @@ def findings(path) -> set:
         if re.search(rf"(^|[\s\[,]){trig}\s*[:\],]|^\s*-\s*{trig}\s*$|"
                      rf"^on:\s*{trig}\s*$", text, re.M):
             out.add(f"{p.name}: W2 trigger '{trig}'")
+    on_block = re.search(r"^on:\s*\n((?:[ \t]+.*\n?)*)", text + "\n", re.M)
+    triggers = re.findall(r"^  (\w[\w-]*)\s*:", on_block.group(1), re.M) if on_block else []
+    reusable = triggers == ["workflow_call"]
     for job, body in _jobs(lines):
         joined = "\n".join(body)
-        if re.search(r"^\s*(runs-on|os)\s*:.*self-hosted", joined, re.M) or \
-           re.search(r"^\s*-\s*self-hosted\s*$", joined, re.M):
+        literal = re.search(r"^\s*(runs-on|os)\s*:.*self-hosted", joined, re.M) or \
+            re.search(r"^\s*-\s*self-hosted\s*$", joined, re.M)
+        admitted = reusable and re.search(r"^\s*if\s*:", joined, re.M) and \
+            "github.triggering_actor ==" in joined
+        if literal and not admitted:
             out.add(f"{p.name}: W1 job '{job}' selects self-hosted literally")
         if "needs.route.outputs" in joined:
             m = re.search(r"^\s*needs\s*:\s*(.*)$", joined, re.M)

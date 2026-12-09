@@ -69,6 +69,121 @@ def run_script(script: str, env: dict, shell: list[str]) -> dict:
         return vals
 
 
+# --- a small evaluator for GitHub Actions expressions ---------------------
+# Enough of the language for the admission and runs-on expressions: literals,
+# property paths, ! == != && || ( ), format(), fromJSON(). Semantics as GitHub
+# documents them: && and || return an operand, not a boolean; == between
+# strings is case-insensitive; a missing property is null.
+_TOK = re.compile(r"\s*(?:(?P<str>'(?:[^']|'')*')|(?P<num>\d+(?:\.\d+)?)|(?P<op>==|!=|&&|\|\||[!(),.\[\]])"
+                  r"|(?P<id>[A-Za-z_][A-Za-z0-9_-]*))")
+
+
+def _tokens(src):
+    pos, out = 0, []
+    src = src.strip()
+    while pos < len(src):
+        m = _TOK.match(src, pos)
+        if not m or m.end() == pos:
+            raise ValueError(f"cannot read {src[pos:pos+20]!r}")
+        pos = m.end()
+        for kind in ("str", "num", "op", "id"):
+            if m.group(kind) is not None:
+                out.append((kind, m.group(kind)))
+                break
+    return out
+
+
+def truthy(v):
+    return not (v is None or v is False or v == "" or v == 0)
+
+
+def _eq(a, b):
+    if isinstance(a, str) and isinstance(b, str):
+        return a.lower() == b.lower()
+    return a == b
+
+
+def evaluate(src, ctx):
+    toks = _tokens(src)
+    i = 0
+
+    def peek():
+        return toks[i] if i < len(toks) else (None, None)
+
+    def take(val=None):
+        nonlocal i
+        t = toks[i]
+        if val is not None and t[1] != val:
+            raise ValueError(f"expected {val}, got {t[1]}")
+        i += 1
+        return t
+
+    def primary():
+        kind, val = peek()
+        if val == "(":
+            take("("); v = or_(); take(")"); return v
+        if val == "!":
+            take("!"); return not truthy(primary())
+        if kind == "str":
+            take(); return val[1:-1].replace("''", "'")
+        if kind == "num":
+            take(); return float(val)
+        if kind == "id":
+            take()
+            if val in ("true", "false"):
+                return val == "true"
+            if val == "null":
+                return None
+            if peek()[1] == "(":
+                take("("); args = []
+                while peek()[1] != ")":
+                    args.append(or_())
+                    if peek()[1] == ",":
+                        take(",")
+                take(")")
+                if val == "format":
+                    s = args[0]
+                    for k, a in enumerate(args[1:]):
+                        s = s.replace("{" + str(k) + "}", "" if a is None else str(a))
+                    return s
+                if val == "fromJSON":
+                    import json
+                    return json.loads(args[0])
+                raise ValueError(f"function {val} not supported")
+            v = ctx.get(val)
+            while peek()[1] == ".":
+                take("."); _, name = take()
+                v = v.get(name) if isinstance(v, dict) else None
+            return v
+        raise ValueError(f"unexpected {val}")
+
+    def cmp_():
+        v = primary()
+        while peek()[1] in ("==", "!="):
+            op = take()[1]; w = primary()
+            v = _eq(v, w) if op == "==" else not _eq(v, w)
+        return v
+
+    def and_():
+        v = cmp_()
+        while peek()[1] == "&&":
+            take(); w = cmp_()
+            v = w if truthy(v) else v
+        return v
+
+    def or_():
+        v = and_()
+        while peek()[1] == "||":
+            take(); w = and_()
+            v = v if truthy(v) else w
+        return v
+
+    out = or_()
+    if i != len(toks):
+        raise ValueError(f"trailing {toks[i:]}")
+    return out
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--verbose", action="store_true")
@@ -83,88 +198,87 @@ def main() -> int:
 
     local = load("matlab-local.yml")
     hosted = load("matlab-hosted.yml")
-    gate = local["jobs"]["gate"]
-    decide = step(gate, "Decide")
+    mjob = local["jobs"]["matlab"]
+    check("v2: no gate job on a hosted runner", list(local["jobs"]) == ["matlab"], str(list(local["jobs"])))
 
-    # --- 1. the gate decides as the guide says -------------------------
-    base = dict(step_env := {k: v for k, v in decide["env"].items() if k == "OWNER"})
-    check("owner is a literal, not an input", step_env.get("OWNER") == OWNER, str(step_env))
-    pr = dict(base, EVENT="pull_request", ACTOR=OWNER, TRIGGER=OWNER, REPO=REPO,
-              HEAD_REPO=REPO, REF="refs/pull/1/merge", DEFAULT_REF="refs/heads/main",
-              DISPATCH_ONLY="false")
+    # --- 1. the admission decides as the guide says ---------------------
+    cond = mjob["if"]
+    check("owner is a literal in the condition", f"'{OWNER}'" in cond and "inputs.owner" not in cond, cond)
+    def ctx(event="pull_request", actor=OWNER, trigger=OWNER, head=REPO, ref="refs/pull/1/merge",
+            dispatch_only=False, label=""):
+        return {"github": {"event_name": event, "actor": actor, "triggering_actor": trigger,
+                           "repository": REPO, "ref": ref,
+                           "event": {"pull_request": {"head": {"repo": {"full_name": head}}} if event == "pull_request" else None,
+                                     "repository": {"default_branch": "main"}}},
+                "inputs": {"dispatch-only": dispatch_only, "label": label}}
     cases = [
-        ("owner's PR from a branch runs", pr, "true"),
-        ("fork PR is skipped", dict(pr, HEAD_REPO="someone/toolbox"), "false"),
-        ("PR pushed by someone else is skipped", dict(pr, ACTOR="someone"), "false"),
-        ("owner's PR re-run by someone else is skipped", dict(pr, TRIGGER="someone"), "false"),
-        ("PR to a dispatch-only job is skipped", dict(pr, DISPATCH_ONLY="true"), "false"),
-        ("manual run by the owner runs", dict(pr, EVENT="workflow_dispatch", HEAD_REPO=""), "true"),
-        ("manual run by someone else is skipped",
-         dict(pr, EVENT="workflow_dispatch", HEAD_REPO="", TRIGGER="someone"), "false"),
-        ("dispatch-only manual run by the owner runs",
-         dict(pr, EVENT="workflow_dispatch", HEAD_REPO="", DISPATCH_ONLY="true"), "true"),
-        ("schedule on main runs", dict(pr, EVENT="schedule", HEAD_REPO="", REF="refs/heads/main"), "true"),
-        ("schedule elsewhere is skipped",
-         dict(pr, EVENT="schedule", HEAD_REPO="", REF="refs/heads/other"), "false"),
+        ("owner's PR from a branch runs", ctx(), True),
+        ("fork PR is skipped", ctx(head="someone/toolbox"), False),
+        ("PR pushed by someone else is skipped", ctx(actor="someone"), False),
+        ("owner's PR re-run by someone else is skipped", ctx(trigger="someone"), False),
+        ("PR to a dispatch-only job is skipped", ctx(dispatch_only=True), False),
+        ("manual run by the owner runs", ctx(event="workflow_dispatch", head=None), True),
+        ("manual run by someone else is skipped", ctx(event="workflow_dispatch", trigger="someone"), False),
+        ("dispatch-only manual run by the owner runs", ctx(event="workflow_dispatch", dispatch_only=True), True),
+        ("schedule on main runs", ctx(event="schedule", ref="refs/heads/main"), True),
+        ("schedule elsewhere is skipped", ctx(event="schedule", ref="refs/heads/other"), False),
         ("schedule of a dispatch-only job is skipped",
-         dict(pr, EVENT="schedule", HEAD_REPO="", REF="refs/heads/main", DISPATCH_ONLY="true"), "false"),
-        ("pull_request_target is refused", dict(pr, EVENT="pull_request_target"), "false"),
-        ("push is refused", dict(pr, EVENT="push"), "false"),
-        ("workflow_run is refused", dict(pr, EVENT="workflow_run"), "false"),
+         ctx(event="schedule", ref="refs/heads/main", dispatch_only=True), False),
+        ("pull_request_target is refused", ctx(event="pull_request_target"), False),
+        ("push is refused", ctx(event="push"), False),
+        ("workflow_run is refused", ctx(event="workflow_run"), False),
     ]
-    for label, env, want in cases:
-        got = run_script(decide["run"], env, ["bash"])
-        check(f"gate: {label}", got.get("run") == want, f"want {want}, got {got}")
+    for label, c, want in cases:
+        try:
+            got = truthy(evaluate(cond, c))
+        except Exception as exc:  # an expression this evaluator cannot read is a failure, not a pass
+            got = f"error: {exc}"
+        check(f"admission: {label}", got is want, f"want {want}, got {got}")
 
-    # --- 2. the path filter ---------------------------------------------
-    filt = step(gate, "Filter")
-    py = filt["run"].split("<<'PY'\n", 1)[1].rsplit("PY", 1)[0]
-    with tempfile.TemporaryDirectory() as tmp:
-        changed = os.path.join(tmp, "changed.txt")
-        fcases = [
-            ("a matching file runs", "+pkg/**\nci/*.m", ["+pkg/sub/readL1b.m", "README.md"], "true"),
-            ("no matching file skips", "+pkg/**", ["README.md", "docs/x.html"], "false"),
-            ("an empty change list skips", "+pkg/**", [], "false"),
-            ("a pattern with blanks and empty lines works", "  \n  ci/*.m  \n", ["ci/runCI.m"], "true"),
-        ]
-        for label, pats, files, want in fcases:
-            with open(changed, "w") as fh:
-                fh.write("\n".join(files) + ("\n" if files else ""))
-            got = run_script(py, {"PATTERNS": pats, "CHANGED": changed}, ["python3", "-c"])
-            check(f"filter: {label}", got.get("run") == want, f"want {want}, got {got}")
-
-    # --- 3. the label builder -------------------------------------------
-    lab = step(gate, "Labels")
-    py = lab["run"].split("<<'PY'\n", 1)[1].rsplit("PY", 1)[0]
+    # --- 2. the runner labels ---------------------------------------------
+    ro = mjob["runs-on"]
+    inner = ro.strip()[3:-2].strip() if ro.strip().startswith("${{") else ro
     lcases = [
-        ("no extra label", "[]", '["self-hosted", "local"]'),
-        ("bigmem", '["bigmem"]', '["self-hosted", "local", "bigmem"]'),
-        ("pool-writer and a8", '["pool-writer", "a8"]', '["self-hosted", "local", "pool-writer", "a8"]'),
-        ("an unknown label is refused", '["ubuntu-latest"]', None),
-        ("a non-list is refused", '"bigmem"', None),
+        ("no extra label", "", ["self-hosted", "local"]),
+        ("bigmem", "bigmem", ["self-hosted", "local", "bigmem"]),
+        ("pool-writer", "pool-writer", ["self-hosted", "local", "pool-writer"]),
+        ("an injected list stays inside self-hosted, local", 'x", "ubuntu-latest',
+         ["self-hosted", "local", "x", "ubuntu-latest"]),
     ]
     for label, value, want in lcases:
-        got = run_script(py, {"LABELS": value}, ["python3", "-c"])
-        if want is None:
-            check(f"labels: {label}", "_exit" in got, f"accepted: {got}")
-        else:
-            check(f"labels: {label}", got.get("runs-on") == want, f"want {want}, got {got}")
+        got = evaluate(inner, ctx(label=value))
+        check(f"runs-on: {label}", got == want, f"want {want}, got {got}")
+        check(f"runs-on: {label} keeps self-hosted and local", isinstance(got, list) and got[:2] == ["self-hosted", "local"], str(got))
+    first = mjob["steps"][0]
+    allowed = re.search(r"\$allowed = @\(([^)]*)\)", first["run"])
+    check("an extra label outside the four fails the first step",
+          allowed is not None and sorted(x.strip(" '") for x in allowed.group(1).split(","))
+          == sorted(["", "bigmem", "speed", "pool-writer", "a8"]) and "exit 1" in first["run"], first["run"][:200])
+
+    # --- 3. the static checks ---------------------------------------------
+    st = step(mjob, "Static checks")
+    check("static checks run only when a script is given", st.get("if") == "inputs.script != ''", str(st.get("if")))
+    check("static checks stop at the first failing line", "bash -eo pipefail" in st["run"], st["run"])
+    check("the script reaches bash through env, never interpolated", "${{" not in st["run"], st["run"])
+    with tempfile.TemporaryDirectory() as tmp:
+        for label, script, want in (("a passing script passes", "true\necho ok", 0),
+                                    ("a failing middle line fails", "true\nfalse\necho after", 1),
+                                    ("a failing pipe fails", "false | cat", 1)):
+            env = dict(os.environ, SCRIPT=script)
+            body = st["run"].replace("python3 --version\n", "")
+            proc = subprocess.run(["bash", "-e", "-c", body], env=env, capture_output=True, text=True, cwd=tmp)
+            check(f"static checks: {label}", (proc.returncode == 0) == (want == 0), f"exit {proc.returncode}: {proc.stderr[-200:]}")
 
     # --- 4. structure -----------------------------------------------------
-    mjob = local["jobs"]["matlab"]
     check("local job declares no permissions of its own (inherits contents: read)",
           "permissions" not in mjob, str(mjob.get("permissions")))
     check("workflow permissions are contents: read only",
           local.get("permissions") == {"contents": "read"} and hosted.get("permissions") == {"contents": "read"},
           f"{local.get('permissions')} / {hosted.get('permissions')}")
-    check("gate may read pull requests and nothing more",
-          gate.get("permissions") == {"contents": "read", "pull-requests": "read"}, str(gate.get("permissions")))
     check("a running local job is never cancelled",
           mjob["concurrency"]["cancel-in-progress"] is False, str(mjob["concurrency"]))
-    check("the local job waits for the gate and its decision",
-          mjob["needs"] == "gate" and "needs.gate.outputs.run == 'true'" in mjob["if"], mjob.get("if", ""))
-    check("the local job runs only on self-hosted, local (+ allowed labels)",
-          mjob["runs-on"] == "${{ fromJSON(needs.gate.outputs.runs-on) }}", str(mjob["runs-on"]))
+    check("the local job needs nothing (no hosted job before it)", "needs" not in mjob, str(mjob.get("needs")))
+    check("the pool's old name is gone", "READING_DATA_POOL:" not in open(os.path.join(WF, "matlab-local.yml")).read(), "")
     for name, wf in (("matlab-local", local), ("matlab-hosted", hosted)):
         on = wf.get(True) or wf.get("on")
         check(f"{name} is only callable", list(on) == ["workflow_call"], str(list(on)))
