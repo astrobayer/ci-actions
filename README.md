@@ -61,4 +61,8 @@ This public repository starts from an export of the organisation's
 private development history: one commit per released tag, with internal
 planning documents removed. Tag contents are otherwise unchanged.
 
+## License
+
+MIT, see [LICENSE](LICENSE).
+
 Developed by Matthias Weigelt with the help of Anthropic Claude.
