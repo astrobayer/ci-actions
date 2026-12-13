@@ -1,16 +1,41 @@
 # Shared workflow: the MATLAB suite on GitHub's hosted runners, for PUBLIC
 # repositories (MathWorks licenses MATLAB there at no cost; a private
 # repository would need a batch licensing token, CI_GUIDE D-08). No data
-# pool, no self-hosted runner, no gate: fork pull requests run here after
-# the owner's "Approve and run".
+# pool, no self-hosted runner.
 #
 # CALLED AS
 #   hosted:
 #     uses: astrobayer/ci-actions/.github/workflows/matlab-hosted.yml@<tag>
 #     with:
 #       shards: |                                  # JSON array; one job per shard and OS
-#         [{"name": "suite", "command": "addpath('ci'); runCI('Exit', true);"}]
-#   The required checks are then "hosted / MATLAB (<os>, <shard name>)".
+#         [{"name": "suite", "command": "runTest_<repo>('fast', 'Exit', true);"}]
+#   The checks are then "hosted / MATLAB (<os>, <shard name>)".
+#
+# THE ADMISSION (the job's `if:`, evaluated by GitHub; no runner is used)
+#   v3.0.0, CI_GUIDE D-29: the CI is for the organisation's developers only,
+#   and the owner's own pull requests are tested on the local machines
+#   (matlab-local.yml), not here. The hosted job starts only for
+#     - a pull request FROM A FORK whose author GitHub reports as a MEMBER
+#       of the organisation (the developers work in forks; they have no
+#       write access and never reach a local machine);
+#     - a manual run (workflow_dispatch) started by the owner, e.g. for a
+#       Linux run of the owner's own branch.
+#   Anything else is SKIPPED before a runner is assigned: the owner's
+#   pull request from a branch (no hosted minute per push), and a fork pull
+#   request of anybody who is not a member, ALSO after somebody clicked
+#   "Approve and run". The owner's login is written here, never taken from
+#   an input: a caller cannot widen it.
+#   A member whose membership GitHub does not report in the event (the
+#   association then reads CONTRIBUTOR or NONE) is skipped too: the lock
+#   fails closed. Until v2.1.2 this workflow had no admission at all.
+#
+# NOT A REQUIRED CHECK
+#   A skipped matrix job reports ONE check under the unexpanded name, so the
+#   expanded names "hosted / MATLAB (ubuntu-latest, ...)" never report on a
+#   pull request this workflow skips, and a ruleset that required them
+#   would block every pull request of the owner. The required check stays
+#   "local / MATLAB local" (skipped = success for a fork); the owner reads
+#   the hosted result of a developer's pull request before merging it.
 #
 # SPLITTING (D-17): a suite over 10 minutes becomes several shards, each a
 # command that runs part of it (e.g. by test class); they run in parallel.
@@ -20,7 +45,8 @@
 #
 # Created: 2026-11-21
 # Author:  Developed by Matthias Weigelt with the help of Anthropic
-#          Claude Opus 5.5, 2026-11-21
+#          Claude Opus 5.5, 2026-11-21; v3.0.0 (the admission) with
+#          Anthropic Claude Fable 5.2, 2026-12-13
 
 name: matlab-hosted
 
@@ -73,6 +99,14 @@ permissions:
 jobs:
   matlab:
     name: MATLAB (${{ matrix.os }}, ${{ matrix.shard.name }})
+    # THE ADMISSION (header). One expression, two admitted cases; the
+    # owner's login is a literal, and no input takes part in it.
+    if: >-
+      (github.event_name == 'workflow_dispatch'
+        && github.triggering_actor == 'matweigelt')
+      || (github.event_name == 'pull_request'
+        && github.event.pull_request.head.repo.full_name != github.repository
+        && github.event.pull_request.author_association == 'MEMBER')
     runs-on: ${{ matrix.os }}
     timeout-minutes: ${{ inputs.timeout-minutes }}
     strategy:

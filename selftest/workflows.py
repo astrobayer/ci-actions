@@ -19,7 +19,8 @@ USAGE
 
 Created: 2026-11-21
 Author:  Developed by Matthias Weigelt with the help of Anthropic
-         Claude Opus 5.5, 2026-11-21
+         Claude Opus 5.5, 2026-11-21; the hosted admission (section 1b)
+         with Anthropic Claude Fable 5.2, 2026-12-13
 """
 from __future__ import annotations
 
@@ -234,6 +235,49 @@ def main() -> int:
         except Exception as exc:  # an expression this evaluator cannot read is a failure, not a pass
             got = f"error: {exc}"
         check(f"admission: {label}", got is want, f"want {want}, got {got}")
+
+    # --- 1b. the hosted admission (v3.0.0, CI_GUIDE D-29) -----------------
+    # Developers only: a member's pull request from a fork, or the owner's
+    # manual run. The owner's own branches are tested locally, not here.
+    hjob = hosted["jobs"]["matlab"]
+    hcond = hjob.get("if", "")
+    check("hosted: the job has an admission", hcond != "", "no if:")
+    check("hosted: owner is a literal, no input takes part in the admission",
+          f"'{OWNER}'" in hcond and "inputs." not in hcond and "vars." not in hcond and "matrix." not in hcond, hcond)
+    def hctx(event="pull_request", head="member/toolbox", assoc="MEMBER", trigger="member"):
+        pr = {"head": {"repo": {"full_name": head} if head else None}, "author_association": assoc}
+        return {"github": {"event_name": event, "actor": trigger, "triggering_actor": trigger, "repository": REPO,
+                           "ref": "refs/pull/1/merge",
+                           "event": {"pull_request": pr if event.startswith("pull_request") else None}},
+                "inputs": {}}
+    hcases = [
+        ("a member's fork PR runs", hctx(), True),
+        ("the owner's fork PR runs (a member too)", hctx(head=f"{OWNER}/toolbox", trigger=OWNER), True),
+        ("the owner's PR from a branch is skipped (tested locally)", hctx(head=REPO, trigger=OWNER), False),
+        ("a member's PR from a branch is skipped", hctx(head=REPO), False),
+        ("an outsider's fork PR is skipped (NONE)", hctx(head="someone/toolbox", assoc="NONE", trigger="someone"), False),
+        ("a first-time contributor's fork PR is skipped", hctx(head="someone/toolbox", assoc="FIRST_TIME_CONTRIBUTOR"), False),
+        ("an earlier contributor's fork PR is skipped", hctx(head="someone/toolbox", assoc="CONTRIBUTOR"), False),
+        ("an outside collaborator's fork PR is skipped", hctx(head="someone/toolbox", assoc="COLLABORATOR"), False),
+        ("an outsider's fork PR approved and re-run by the owner is skipped",
+         hctx(head="someone/toolbox", assoc="NONE", trigger=OWNER), False),
+        ("a fork PR without an association is skipped", hctx(assoc=None), False),
+        ("a member's PR from a deleted fork still needs the association", hctx(head=None, assoc="NONE"), False),
+        ("manual run by the owner runs", hctx(event="workflow_dispatch", trigger=OWNER), True),
+        ("manual run by a member is skipped", hctx(event="workflow_dispatch"), False),
+        ("pull_request_target is refused", hctx(event="pull_request_target"), False),
+        ("push is refused", hctx(event="push", trigger=OWNER), False),
+        ("schedule is refused", hctx(event="schedule", trigger=OWNER), False),
+        ("workflow_run is refused", hctx(event="workflow_run", trigger=OWNER), False),
+    ]
+    for label, c, want in hcases:
+        try:
+            got = truthy(evaluate(hcond, c))
+        except Exception as exc:
+            got = f"error: {exc}"
+        check(f"hosted admission: {label}", got is want, f"want {want}, got {got}")
+    check("hosted: runs on the matrix image only, never a self-hosted label",
+          hjob["runs-on"] == "${{ matrix.os }}" and "self-hosted" not in str(hjob), str(hjob["runs-on"]))
 
     # --- 2. the runner labels ---------------------------------------------
     ro = mjob["runs-on"]
