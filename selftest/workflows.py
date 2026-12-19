@@ -336,11 +336,99 @@ def main() -> int:
                   (proc.returncode == 0) == (want == 0) and ran == marker,
                   f"exit {proc.returncode}, marker {ran}: {proc.stderr[-200:]}")
 
+    # --- 3b. records-only commits (v3.1.0) ----------------------------------
+    rs = step(mjob, "Records only")
+    names = [x.get("name") for x in mjob["steps"]]
+    check("records: the step runs on pull requests with patterns only",
+          rs.get("if") == "github.event_name == 'pull_request' && inputs.records-only != ''", str(rs.get("if")))
+    check("records: after the static checks, before MATLAB",
+          names.index("Static checks") < names.index("Records only") < names.index("MATLAB is callable") < names.index("Run"),
+          str(names))
+    for nm in ("MATLAB is callable", "Run"):
+        check(f"records: '{nm}' is skipped only on an explicit skip=true",
+              step(mjob, nm).get("if") == "steps.records.outputs.skip != 'true'", str(step(mjob, nm).get("if")))
+    check("records: the static checks never depend on the decision",
+          "records" not in str(step(mjob, "Static checks").get("if")), str(step(mjob, "Static checks").get("if")))
+    check("records: the patterns and the token reach the step through env, never interpolated in code",
+          "${{" not in rs["run"] and "${{" not in rs["env"]["RECORDS_PY"], "")
+    rec: dict = {}
+    exec(compile(rs["env"]["RECORDS_PY"], "RECORDS_PY", "exec"), rec)
+    decide = rec["decide"]
+
+    def history(head_files, *, ran=True, status="ahead", api_error=False, job="local / MATLAB local",
+                tested_index=1, extra_runs=()):
+        """A pull request of commits c0..c3 (c3 the head); c<tested_index> carries a green run
+        of this job whose Run step ran (ran=True) or was skipped (ran=False)."""
+        commits = ["c0", "c1", "c2", "c3"]
+        def fetch(path):
+            if api_error:
+                raise OSError("HTTP 403")
+            if path.startswith("/repos/o/r/actions/runs/900/attempts/1/jobs"):
+                return {"jobs": [{"name": job, "runner_name": "A8", "status": "in_progress"},
+                                 {"name": "other / MATLAB local", "runner_name": "A9", "status": "in_progress"}]}
+            if path == "/repos/o/r/actions/runs/900":
+                return {"workflow_id": 7}
+            if path.startswith("/repos/o/r/pulls/5/commits"):
+                return [{"sha": c} for c in commits]
+            m = re.match(r"/repos/o/r/actions/runs\?head_sha=(\w+)&", path)
+            if m:
+                sha = m.group(1)
+                runs = [{"id": 100 + commits.index(sha), "workflow_id": 7}] if sha == f"c{tested_index}" else []
+                return {"workflow_runs": runs + [{"id": 1, "workflow_id": 8}] + list(extra_runs)}
+            m = re.match(r"/repos/o/r/actions/runs/(\d+)/jobs", path)
+            if m:
+                return {"jobs": [{"name": "local / MATLAB local", "conclusion": "success",
+                                  "steps": [{"name": "Run", "conclusion": "success" if ran else "skipped"}]}]}
+            if path.startswith("/repos/o/r/compare/"):
+                return {"status": status, "behind_by": 0 if status == "ahead" else 2, "files": head_files}
+            raise AssertionError("unexpected API path " + path)
+        return fetch
+    env = {"EVENT": "pull_request", "RECORDS": "HANDOVER.md\nCHANGELOG.md\ndocs/dev/**\n# a comment",
+           "REPO": "o/r", "HEAD": "c3", "PR": "5", "RUN_ID": "900", "RUN_ATTEMPT": "1", "RUNNER_NAME": "A8"}
+    f = lambda *names: [{"filename": n} for n in names]
+    rcases = [
+        ("records only since the tested commit: skip", env, history(f("HANDOVER.md", "docs/dev/notes/r1.md")), True),
+        ("a code file among them: run", env, history(f("HANDOVER.md", "+pkg/fit.m")), False),
+        ("a record pattern is anchored (HANDOVER.md.bak is code): run", env, history(f("HANDOVER.md.bak")), False),
+        ("* stays in one folder (docs/CHANGELOG.md is code): run", env, history(f("docs/CHANGELOG.md")), False),
+        ("a file renamed from code into the records: run", env,
+         history([{"filename": "docs/dev/old.m", "previous_filename": "+pkg/old.m"}]), False),
+        ("the earlier run skipped MATLAB itself: run (no tested commit)", env, history(f("HANDOVER.md"), ran=False), False),
+        ("an older tested commit is found past untested ones: skip", env, history(f("CHANGELOG.md"), tested_index=0), True),
+        ("only the head's own run exists: run", env, history(f("HANDOVER.md"), tested_index=3), False),
+        ("a diverged history (base merged differently): run", env, history(f("HANDOVER.md"), status="diverged"), False),
+        ("300 files (the compare API's cap): run", env, history(f(*[f"docs/dev/{i}.md" for i in range(300)])), False),
+        ("no files at all: run", env, history([]), False),
+        ("another job of the same run is not this job: run", env,
+         history(f("HANDOVER.md"), job="speed / MATLAB local"), False),
+        ("not a pull request: run", dict(env, EVENT="workflow_dispatch"), history(f("HANDOVER.md")), False),
+        ("no patterns: run", dict(env, RECORDS="\n"), history(f("HANDOVER.md")), False),
+    ]
+    for label, e, fetch, want in rcases:
+        try:
+            got, _ = decide(e, fetch)
+        except Exception as exc:
+            got = f"error: {exc}"
+        check(f"records: {label}", got is want, f"want {want}, got {got}")
+    # an API error escapes decide(); main() catches it and runs MATLAB
+    with tempfile.TemporaryDirectory() as tmp:
+        out = os.path.join(tmp, "out")
+        old = dict(os.environ)
+        try:
+            os.environ.update(env, GITHUB_OUTPUT=out)
+            rec["fetch_api"] = history([], api_error=True)
+            rec["main"]()
+        finally:
+            os.environ.clear(); os.environ.update(old)
+        text = open(out).read() if os.path.exists(out) else ""
+        check("records: an API error runs MATLAB (skip=false written)", text.strip() == "skip=false", text)
+
     # --- 4. structure -----------------------------------------------------
     check("local job declares no permissions of its own (inherits contents: read)",
           "permissions" not in mjob, str(mjob.get("permissions")))
-    check("workflow permissions are contents: read only",
-          local.get("permissions") == {"contents": "read"} and hosted.get("permissions") == {"contents": "read"},
+    check("workflow permissions are read only (local: contents and actions, v3.1.0; hosted: contents)",
+          local.get("permissions") == {"contents": "read", "actions": "read"}
+          and hosted.get("permissions") == {"contents": "read"},
           f"{local.get('permissions')} / {hosted.get('permissions')}")
     check("a running local job is never cancelled",
           mjob["concurrency"]["cancel-in-progress"] is False, str(mjob["concurrency"]))

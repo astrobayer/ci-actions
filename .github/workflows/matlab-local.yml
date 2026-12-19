@@ -12,7 +12,11 @@
 #       label: bigmem                       # one extra runner label: bigmem | speed | pool-writer | a8
 #     secrets:
 #       READ_TOKEN: ${{ secrets.REFERENCE_READ_TOKEN }}   # only for private siblings
+#       records-only: |                     # optional (v3.1.0): records; a pull request
+#         HANDOVER.md                       #   whose changes since MATLAB last ran green are
+#         CHANGELOG.md                      #   all records skips MATLAB (static checks still run)
 #   The caller grants at least:  permissions: { contents: read }
+#   (and actions: read for records-only, else MATLAB always runs)
 #   A caller that wants to run only when some files changed says so in its
 #   own trigger (on.pull_request.paths); a workflow that is a required check
 #   must not, or a pull request without those files waits for it forever.
@@ -101,6 +105,10 @@ on:
       timeout-minutes:
         type: number
         default: 60
+      records-only:
+        description: 'Newline-separated path patterns of RECORDS (e.g. HANDOVER.md, CHANGELOG.md, docs/dev/**). On a pull request whose files changed since the last commit on which this job ran MATLAB green are all records, the static checks run and MATLAB does not (v3.1.0). Empty = always run MATLAB. Needs the caller to grant actions: read'
+        type: string
+        default: ""
     secrets:
       READ_TOKEN:
         description: Contents-read token for private siblings (empty = GITHUB_TOKEN)
@@ -108,6 +116,7 @@ on:
 
 permissions:
   contents: read
+  actions: read     # v3.1.0, records-only: which earlier commit ran MATLAB green (read-only)
 
 jobs:
   matlab:
@@ -294,12 +303,155 @@ jobs:
           & $bash $file.Replace('\', '/')
           exit $LASTEXITCODE
 
+      # RECORDS-ONLY COMMITS (v3.1.0). A commit that adds a record to a pull
+      # request (HANDOVER.md, CHANGELOG.md, a round note) after MATLAB already
+      # ran green on its code queued a full MATLAB run on A8 that could not
+      # change the verdict. With `records-only` set, this step finds the newest
+      # earlier commit of the pull request on which this same job ran its
+      # "Run" step green, and lists the files changed between it and the head
+      # (the compare API; the base merged into the branch shows up as changed
+      # files). Only when every one matches a records pattern are the two
+      # MATLAB steps skipped; the static checks above ran in any case, and the
+      # job still reports, so the required check is green. Anything the step
+      # cannot establish - no such commit, an API error, a diverged history,
+      # 300 files or more, no Python - runs MATLAB. The decision is Python held
+      # here as text (the runner has no checkout of this repository); the
+      # self-test runs the same text against planted histories.
+      - name: Records only
+        id: records
+        if: github.event_name == 'pull_request' && inputs.records-only != ''
+        shell: powershell
+        env:
+          TOKEN: ${{ github.token }}
+          RECORDS: ${{ inputs.records-only }}
+          EVENT: ${{ github.event_name }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+          RECORDS_PY: |
+            import json, os, re, urllib.request
+
+            API = os.environ.get("GITHUB_API_URL", "https://api.github.com")
+
+
+            def glob_re(pattern):
+                """A records pattern as a regular expression over a repository path:
+                ** crosses folders, * and ? stay within one folder name."""
+                out, i = "", 0
+                while i < len(pattern):
+                    if pattern.startswith("**/", i):
+                        out, i = out + "(?:.*/)?", i + 3
+                    elif pattern.startswith("**", i):
+                        out, i = out + ".*", i + 2
+                    elif pattern[i] == "*":
+                        out, i = out + "[^/]*", i + 1
+                    elif pattern[i] == "?":
+                        out, i = out + "[^/]", i + 1
+                    else:
+                        out, i = out + re.escape(pattern[i]), i + 1
+                return re.compile(out + r"\Z")
+
+
+            def fetch_api(path):
+                req = urllib.request.Request(API + path, headers={
+                    "Authorization": "Bearer " + os.environ["TOKEN"],
+                    "Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"})
+                with urllib.request.urlopen(req, timeout=30) as r:
+                    return json.load(r)
+
+
+            def decide(env, fetch):
+                """(skip, lines): skip MATLAB only when every file changed since the newest
+                commit of this pull request on which this same job RAN MATLAB green is a
+                record. Anything unknown runs MATLAB."""
+                patterns = [p.strip() for p in env.get("RECORDS", "").splitlines() if p.strip() and not p.strip().startswith("#")]
+                if env.get("EVENT") != "pull_request" or not patterns:
+                    return False, []
+                rx = [glob_re(p) for p in patterns]
+                repo, head, run_id, attempt = env["REPO"], env["HEAD"], env["RUN_ID"], env.get("RUN_ATTEMPT", "1")
+                me = fetch(f"/repos/{repo}/actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100")["jobs"]
+                mine = [j for j in me if j.get("runner_name") == env["RUNNER_NAME"] and j.get("status") == "in_progress"]
+                if len(mine) != 1:
+                    return False, [f"this job not found among the run's jobs ({len(mine)} candidates)"]
+                name = mine[0]["name"]
+                workflow = fetch(f"/repos/{repo}/actions/runs/{run_id}")["workflow_id"]
+                commits = [c["sha"] for c in fetch(f"/repos/{repo}/pulls/{env['PR']}/commits?per_page=100")]
+                if head not in commits:
+                    return False, ["the head is not among the pull request's commits"]
+                tested = None
+                for sha in reversed(commits[:commits.index(head)][-20:]):
+                    runs = fetch(f"/repos/{repo}/actions/runs?head_sha={sha}&event=pull_request&per_page=50")["workflow_runs"]
+                    for run in sorted((r for r in runs if r.get("workflow_id") == workflow), key=lambda r: r["id"], reverse=True):
+                        for j in fetch(f"/repos/{repo}/actions/runs/{run['id']}/jobs?per_page=100")["jobs"]:
+                            ran = [s for s in j.get("steps", []) if s.get("name") == "Run"]
+                            if j.get("name") == name and j.get("conclusion") == "success" and ran and ran[0].get("conclusion") == "success":
+                                tested = (sha, run["id"])
+                                break
+                        if tested:
+                            break
+                    if tested:
+                        break
+                if tested is None:
+                    return False, [f"no earlier commit of this pull request where '{name}' ran MATLAB green"]
+                cmp = fetch(f"/repos/{repo}/compare/{tested[0]}...{head}")
+                files = cmp.get("files", [])
+                if cmp.get("status") != "ahead" or cmp.get("behind_by", 1) != 0:
+                    return False, [f"{tested[0][:7]} is not an ancestor of the head (status {cmp.get('status')})"]
+                if not files or len(files) >= 300:
+                    return False, [f"{len(files)} files changed since {tested[0][:7]}: cannot judge"]
+                names = []
+                for f in files:
+                    names.append(f["filename"])
+                    if f.get("previous_filename"):
+                        names.append(f["previous_filename"])
+                code = [n for n in names if not any(r.match(n) for r in rx)]
+                if code:
+                    return False, [f"not only records since {tested[0][:7]}: " + ", ".join(code[:10])]
+                return True, [f"MATLAB ran green on {tested[0][:7]} (run {tested[1]}); since then only records changed:"] + \
+                             ["  " + n for n in names]
+
+
+            def main():
+                try:
+                    skip, lines = decide(os.environ, fetch_api)
+                except Exception as exc:              # anything unknown runs MATLAB
+                    skip, lines = False, [f"records check could not decide ({type(exc).__name__}: {exc}); MATLAB runs"]
+                for line in lines:
+                    print(line)
+                with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+                    fh.write("skip=%s\n" % ("true" if skip else "false"))
+                if skip and os.environ.get("GITHUB_STEP_SUMMARY"):
+                    with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as fh:
+                        fh.write("### MATLAB not run: records only\n\n" + "\n".join(lines) + "\n")
+
+
+            if __name__ == "__main__":
+                main()
+        run: |
+          $file = Join-Path $env:RUNNER_TEMP 'ci-records.py'
+          [System.IO.File]::WriteAllText($file, $env:RECORDS_PY.Replace("`r`n", "`n"))
+          $py = $null
+          foreach ($c in @('py', 'python3', 'python')) {
+            if (Get-Command $c -ErrorAction SilentlyContinue) { $py = $c; break }
+          }
+          if (-not $py) {
+            Write-Output "records check: no Python on the runner; MATLAB runs"
+            [System.IO.File]::AppendAllText($env:GITHUB_OUTPUT, "skip=false`n")
+            exit 0
+          }
+          if ($py -eq 'py') { & py -3 $file } else { & $py $file }
+          exit 0
+
       - name: MATLAB is callable
+        if: steps.records.outputs.skip != 'true'
         uses: matlab-actions/run-command@bfa857648f4895aa98a446fe41c85e0788421ed5 # v3
         with:
           command: fprintf('MATLAB %s on %s\n', version, getenv('RUNNER_NAME'));
 
       - name: Run
+        if: steps.records.outputs.skip != 'true'
         uses: matlab-actions/run-command@bfa857648f4895aa98a446fe41c85e0788421ed5 # v3
         env:
           DATAPOOL: ${{ vars.DATAPOOL }}
