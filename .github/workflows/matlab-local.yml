@@ -326,7 +326,7 @@ jobs:
           RECORDS: ${{ inputs.records-only }}
           EVENT: ${{ github.event_name }}
           REPO: ${{ github.repository }}
-          PR: ${{ github.event.pull_request.number }}
+          BASE: ${{ github.event.pull_request.base.sha }}
           HEAD: ${{ github.event.pull_request.head.sha }}
           RUN_ID: ${{ github.run_id }}
           RUN_ATTEMPT: ${{ github.run_attempt }}
@@ -377,7 +377,9 @@ jobs:
                     return False, [f"this job not found among the run's jobs ({len(mine)} candidates)"]
                 name = mine[0]["name"]
                 workflow = fetch(f"/repos/{repo}/actions/runs/{run_id}")["workflow_id"]
-                commits = [c["sha"] for c in fetch(f"/repos/{repo}/pulls/{env['PR']}/commits?per_page=100")]
+                # the compare API, not pulls/N/commits: that one asks for pull-requests: read, which
+                # a private repository's token does not have here (403, every run until v3.1.1)
+                commits = [c["sha"] for c in fetch(f"/repos/{repo}/compare/{env['BASE']}...{head}")["commits"]]
                 if head not in commits:
                     return False, ["the head is not among the pull request's commits"]
                 tested = None
