@@ -368,8 +368,8 @@ def main() -> int:
                                  {"name": "other / MATLAB local", "runner_name": "A9", "status": "in_progress"}]}
             if path == "/repos/o/r/actions/runs/900":
                 return {"workflow_id": 7}
-            if path.startswith("/repos/o/r/pulls/5/commits"):
-                return [{"sha": c} for c in commits]
+            if path == "/repos/o/r/compare/b0...c3":            # the pull request's commits
+                return {"status": "ahead", "behind_by": 0, "commits": [{"sha": c} for c in commits]}
             m = re.match(r"/repos/o/r/actions/runs\?head_sha=(\w+)&", path)
             if m:
                 sha = m.group(1)
@@ -384,7 +384,7 @@ def main() -> int:
             raise AssertionError("unexpected API path " + path)
         return fetch
     env = {"EVENT": "pull_request", "RECORDS": "HANDOVER.md\nCHANGELOG.md\ndocs/dev/**\n# a comment",
-           "REPO": "o/r", "HEAD": "c3", "PR": "5", "RUN_ID": "900", "RUN_ATTEMPT": "1", "RUNNER_NAME": "A8"}
+           "REPO": "o/r", "HEAD": "c3", "BASE": "b0", "RUN_ID": "900", "RUN_ATTEMPT": "1", "RUNNER_NAME": "A8"}
     f = lambda *names: [{"filename": n} for n in names]
     rcases = [
         ("records only since the tested commit: skip", env, history(f("HANDOVER.md", "docs/dev/notes/r1.md")), True),
@@ -410,6 +410,18 @@ def main() -> int:
         except Exception as exc:
             got = f"error: {exc}"
         check(f"records: {label}", got is want, f"want {want}, got {got}")
+    # v3.1.1: only what `contents: read` and `actions: read` open, the job's whole grant. The fake
+    # above answers any path; GitHub answered 403 to pulls/N/commits in every private repository.
+    asked: list = []
+    def noting(path, inner=history(f("HANDOVER.md"))):
+        asked.append(path)
+        return inner(path)
+    decide(env, noting)
+    check("records: every request needs contents or actions only",
+          bool(asked) and all(re.match(r"/repos/o/r/(actions|compare)/", p) for p in asked), str(asked))
+    check("records: the base and the head come from the event",
+          rs["env"].get("BASE") == "${{ github.event.pull_request.base.sha }}"
+          and rs["env"].get("HEAD") == "${{ github.event.pull_request.head.sha }}", str(rs["env"].get("BASE")))
     # an API error escapes decide(); main() catches it and runs MATLAB
     with tempfile.TemporaryDirectory() as tmp:
         out = os.path.join(tmp, "out")
